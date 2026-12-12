@@ -112,15 +112,15 @@ def main():
     for filename in ['ReaderPreferencesTests.swift', 'SettingsInteractionTests.swift']:
         check((ROOT / 'ZipImageViewerTests' / filename).is_file(),
               f'Missing native settings regression suite: {filename}')
-    resolved_path = 'ZipImageViewer.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved'
-    pins = {pin['identity']: pin for pin in json.loads((ROOT / resolved_path).read_text())['pins']}
-    check(set(pins) == {'ziparchive', 'zipfoundation'}, 'Unexpected remote dependency set')
-    check(pins['ziparchive']['state'] == {
+    project_workspace = project_path.parent / 'project.xcworkspace'
+    workspace = ROOT / 'ZipImageViewer.xcworkspace'
+    resolved = 'xcshareddata/swiftpm/Package.resolved'
+    pins = json.loads((workspace / resolved).read_text())['pins']
+    check(pins == json.loads((project_workspace / resolved).read_text())['pins'], 'Project and workspace pins differ')
+    check([pin['identity'] for pin in pins] == ['ziparchive'], 'Unexpected remote dependency set')
+    check(pins[0]['state'] == {
         'version': '2.6.0', 'revision': 'df35718ea19a94e015b91dc4881dee028ce4cdba'
     }, 'SSZipArchive pin changed')
-    check(pins['zipfoundation']['state'] == {
-        'version': '0.9.20', 'revision': '22787ffb59de99e5dc1fbfe80b19c97a904ad48d'
-    }, 'ZIPFoundation pin changed')
     check('relativePath = Vendor/PLzmaSDK;' in raw_project, 'Missing local decoder package')
     for line in (ROOT / 'Vendor/PLzmaSDK/SHA256SUMS').read_text().splitlines():
         digest, path = line.split('  ', 1)
