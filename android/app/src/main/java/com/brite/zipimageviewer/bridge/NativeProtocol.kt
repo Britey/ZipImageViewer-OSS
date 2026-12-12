@@ -79,6 +79,7 @@ class NativeProtocol(private val model: AppCoordinator, private val application:
                 val surface = model.readerSurface
                 put("page", surface.page); put("count", surface.count); put("displayedPage", surface.displayedPage ?: JSONObject.NULL)
                 put("controls", surface.controls); put("failed", surface.failed); put("detailFailed", surface.detailFailed); put("sorting", false)
+                put("directionOverride", when (it.readingDirectionOverride) { true -> "rtl"; false -> "ltr"; null -> "default" })
                 put("sequence", model.readerSeekSequence)
                 put("tool", model.readerTool ?: JSONObject.NULL); put("temporary", it.isTemporary); put("noticePending", model.readerNoticePending)
             }) } ?: JSONObject.NULL)
@@ -97,7 +98,7 @@ class NativeProtocol(private val model: AppCoordinator, private val application:
         }
     }
 
-    fun dispatch(raw: String, host: MainActivity?): String {
+    suspend fun dispatch(raw: String, host: MainActivity?): String {
         require(raw.length <= 32_768) { "Command is too large." }
         val command = JSONObject(raw)
         fun integer(name: String, maximum: Double): Long? {
@@ -124,6 +125,12 @@ class NativeProtocol(private val model: AppCoordinator, private val application:
             "readerAction" -> model.readerAction(command.getString("readerId"), command.getString("action"),
                 integer("page", Int.MAX_VALUE.toDouble())?.toInt(), command.optBoolean("scrubbing", false),
                 integer("sequence", 9_007_199_254_740_991.0))
+            "setArchiveDirection" -> model.setArchiveDirection(command.getString("readerId"), when (command.getString("direction")) {
+                "default" -> null
+                "ltr" -> false
+                "rtl" -> true
+                else -> throw IllegalArgumentException("Invalid reading direction.")
+            })
             "updatePreferences" -> {
                 val p = command.getJSONObject("preferences")
                 val ratio = p.getDouble("tapRatio"); val thumbnail = p.getDouble("thumbnailSize")

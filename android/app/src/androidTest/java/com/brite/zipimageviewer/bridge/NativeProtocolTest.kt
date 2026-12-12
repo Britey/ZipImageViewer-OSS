@@ -7,6 +7,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.brite.zipimageviewer.AppCoordinator
 import com.brite.zipimageviewer.AppRepository
 import com.facebook.react.bridge.BridgeReactContext
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,7 +43,13 @@ class NativeProtocolTest {
         runBlocking { AppRepository.resetForTests() }
         File(app.cacheDir, "bridge-reader-fixture.cbz").delete()
     }
-    private fun main(block: () -> Unit) = instrumentation.runOnMainSync(block)
+    // Only the instrumentation thread waits. Suspending a dispatch leaves Main free for the save callback.
+    private fun main(block: suspend CoroutineScope.() -> Unit) = runBlocking {
+        withTimeout(30_000) { withContext(Dispatchers.Main, block) }
+    }
+    private inline fun rejects(block: () -> Unit) {
+        assertTrue(runCatching(block).exceptionOrNull() is IllegalArgumentException)
+    }
     private fun await(predicate: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 30_000
         var satisfied = false
@@ -124,7 +135,7 @@ class NativeProtocolTest {
         assertNotNull(coordinator.currentArchive)
         assertFalse(snapshot().toString().contains("test-password"))
         main {
-            assertThrows(IllegalArgumentException::class.java) {
+            rejects {
                 coordinator.protocol.dispatch(JSONObject().put("type", "submitPassword").put("operationId", operationId).put("password", "ignored").toString(), null)
             }
             coordinator.closeReader()
@@ -132,6 +143,51 @@ class NativeProtocolTest {
         }
         assertTrue(snapshot().isNull("reader"))
     }
+    @Test fun directionReplyReflectsTheSaveAndImmediateReopenCannotPassIt() {
+        val source = readerFixture()
+        main {
+            coordinator.import(Uri.fromFile(source))
+            coordinator.changes.first { !coordinator.busy }
+            val id = coordinator.readerSessionId!!
+            val direction = JSONObject().put("type", "setArchiveDirection").put("readerId", id)
+            val state = JSONObject(coordinator.protocol.dispatch(direction.put("direction", "rtl").toString(), null))
+            assertFalse(state.getJSONObject("preferences").getBoolean("reversed"))
+            assertEquals("rtl", state.getJSONObject("reader").getJSONObject("ui").getString("directionOverride"))
+            assertEquals(true, coordinator.archives.value.single().readingDirectionOverride)
+
+            // Start a save, close and reopen on the same Main turn, before its callback can run.
+            val save = async(start = CoroutineStart.UNDISPATCHED) {
+                runCatching { coordinator.protocol.dispatch(direction.put("direction", "ltr").toString(), null) }
+            }
+            assertFalse(save.isCompleted)
+            coordinator.closeReader()
+            coordinator.open(coordinator.archives.value.single())
+            assertTrue(save.await().exceptionOrNull() is IllegalArgumentException)
+            coordinator.changes.first { !coordinator.busy }
+            assertEquals(false, coordinator.currentArchive!!.readingDirectionOverride)
+            rejects { coordinator.setArchiveDirection(id, true) }
+            coordinator.setArchiveDirection(coordinator.readerSessionId!!, null)
+            assertNull(coordinator.currentArchive!!.readingDirectionOverride)
+            coordinator.closeReader()
+        }
+    }
+
+    @Test fun removedRecordRejectsDirectionWriteWithoutChangingTheReader() {
+        val source = readerFixture()
+        main {
+            coordinator.import(Uri.fromFile(source))
+            coordinator.changes.first { !coordinator.busy }
+            val record = coordinator.currentArchive!!
+            coordinator.repository.remove(record.id)
+            val command = JSONObject().put("type", "setArchiveDirection").put("readerId", coordinator.readerSessionId)
+                .put("direction", "rtl")
+            val failure = runCatching { coordinator.protocol.dispatch(command.toString(), null) }.exceptionOrNull()
+            assertTrue(failure is IllegalStateException)
+            assertEquals(record, coordinator.currentArchive)
+            coordinator.closeReader()
+        }
+    }
+
     @Test fun readerCommandsRejectOldSessionsAndOutOfOrderScrubsWithoutClosingTheirLeases() {
         val source = readerFixture()
         main { coordinator.import(Uri.fromFile(source)) }
@@ -145,13 +201,13 @@ class NativeProtocolTest {
             for (invalid in listOf(1.5, "2", -1, Double.POSITIVE_INFINITY)) {
                 val raw = JSONObject().put("type", "readerAction").put("readerId", id).put("action", "seek")
                     .put("page", if (invalid == Double.POSITIVE_INFINITY) 2 else invalid).put("sequence", if (invalid == Double.POSITIVE_INFINITY) 9_007_199_254_740_992L else 1)
-                assertThrows(IllegalArgumentException::class.java) { coordinator.protocol.dispatch(raw.toString(), null) }
+                rejects { coordinator.protocol.dispatch(raw.toString(), null) }
             }
         }
         seek(10, 2, true); seek(11, 3, false); seek(9, 1, true)
         assertEquals(listOf(2 to true, 3 to false), selected)
         main {
-            assertThrows(IllegalArgumentException::class.java) {
+            rejects {
                 coordinator.readerAction("expired", "close", null, false, null)
             }
             assertNotNull(coordinator.currentArchive)
@@ -172,13 +228,13 @@ class NativeProtocolTest {
         assertTrue(snapshot().getJSONObject("reader").getJSONObject("ui").isNull("tool"))
         command(JSONObject().put("type", "readerAction").put("readerId", id).put("action", "close"))
         assertTrue(snapshot().isNull("reader"))
-        main { assertThrows(IllegalArgumentException::class.java) { coordinator.readerAction(id, "close", null, false, null) } }
+        main { rejects { coordinator.readerAction(id, "close", null, false, null) } }
     }
     @Test fun storageWorkRemainsBusyAndRejectsOverlappingCommands() {
         main {
             val result = JSONObject(coordinator.protocol.dispatch("{\"type\":\"clearArchives\"}", null))
             assertTrue(result.getBoolean("busy"))
-            assertThrows(IllegalArgumentException::class.java) {
+            rejects {
                 coordinator.protocol.dispatch("{\"type\":\"pickArchive\"}", null)
             }
         }
@@ -192,7 +248,7 @@ class NativeProtocolTest {
         val token = snapshot().getJSONObject("cachePreview").getString("token")
         command(JSONObject().put("type", "dismissCachePreview"))
         main {
-            assertThrows(IllegalArgumentException::class.java) {
+            rejects {
                 coordinator.protocol.dispatch(JSONObject().put("type", "applyCachePreview").put("token", token).toString(), null)
             }
         }
@@ -202,8 +258,8 @@ class NativeProtocolTest {
     @Test fun staleIdsAndInvalidPreferenceValuesDoNotMutateState() {
         val before = snapshot()
         main {
-            assertThrows(IllegalArgumentException::class.java) { coordinator.protocol.dispatch("{\"type\":\"openArchive\",\"id\":\"missing\"}", null) }
-            assertThrows(IllegalArgumentException::class.java) {
+            rejects { coordinator.protocol.dispatch("{\"type\":\"openArchive\",\"id\":\"missing\"}", null) }
+            rejects {
                 coordinator.protocol.dispatch(JSONObject().put("type", "updatePreferences")
                     .put("preferences", before.getJSONObject("preferences").put("tapRatio", 3)).toString(), null)
             }

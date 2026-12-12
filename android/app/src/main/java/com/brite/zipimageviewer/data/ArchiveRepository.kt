@@ -9,6 +9,7 @@ import android.text.format.Formatter
 import android.util.AtomicFile
 import com.brite.zipimageviewer.nativebridge.NativeSevenZip
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
@@ -52,8 +53,8 @@ class ArchiveRepository(context: Context) {
     private val preferences = appContext.getSharedPreferences("archive-repository", Context.MODE_PRIVATE)
     private val mutex = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private data class ProgressCommit(val id: String, val path: String?, val finish: Boolean)
-    private val commitQueue = Channel<ProgressCommit>(Channel.UNLIMITED)
+    private data class ReaderCommit(val finishId: String? = null, val write: suspend () -> Unit)
+    private val commitQueue = Channel<ReaderCommit>(Channel.UNLIMITED)
     private val pendingCommits = AtomicInteger()
     private val pendingClosures = AtomicInteger()
     private val mutableArchives = MutableStateFlow<List<ArchiveRecord>>(emptyList())
@@ -81,11 +82,11 @@ class ArchiveRepository(context: Context) {
         scope.launch {
             for (commit in commitQueue) {
                 try {
-                    commit.path?.let { updateProgress(commit.id, it) }
+                    commit.write()
                 } catch (error: Exception) {
                     mutableStorageWarning.value = error.message ?: "The latest reading position could not be saved."
                 } finally {
-                    if (commit.finish) closeArchive(commit.id)
+                    commit.finishId?.let(::closeArchive)
                     pendingCommits.decrementAndGet()
                 }
             }
@@ -104,18 +105,39 @@ class ArchiveRepository(context: Context) {
     }
 
     /** FIFO publication survives UI detachment or React module invalidation. */
-    fun queueProgress(id: String, path: String) = enqueueProgress(ProgressCommit(id, path, false))
+    fun queueProgress(id: String, path: String) = enqueue(ReaderCommit { updateProgress(id, path) })
 
     /** Queue the final original page identity before releasing this reader's lease, exactly once. */
-    fun finishReader(id: String, lastPath: String?) = enqueueProgress(ProgressCommit(id, lastPath, true))
+    fun finishReader(id: String, lastPath: String?) = enqueue(ReaderCommit(finishId = id) {
+        if (lastPath != null) updateProgress(id, lastPath)
+    })
 
-    private fun enqueueProgress(commit: ProgressCommit) {
+    fun queueDirection(id: String, reversed: Boolean?, onSaved: (ArchiveRecord?) -> Unit) = enqueue(ReaderCommit {
+        val saved = try {
+            mutex.withLock {
+                val record = catalogRecords.firstOrNull { it.id == id && it.available && !it.isTemporary }
+                    ?: return@withLock null
+                record.copy(readingDirectionOverride = reversed).also(::replaceLocked)
+            }
+        } catch (_: Exception) { null }
+        withContext(Dispatchers.Main) { onSaved(saved) }
+    })
+
+    private fun enqueue(commit: ReaderCommit) {
         pendingCommits.incrementAndGet()
         if (commitQueue.trySend(commit).isFailure) {
             pendingCommits.decrementAndGet()
-            mutableStorageWarning.value = "Reading position updates could not be queued."
-            if (commit.finish) closeArchive(commit.id)
+            commit.finishId?.let(::closeArchive)
+            error("Reader changes could not be queued.")
         }
+    }
+
+    // Take a FIFO checkpoint before acquiring the catalog mutex. Later edits cannot delay it.
+    private suspend fun awaitReaderWrites() {
+        if (pendingCommits.get() == 0) return
+        val checkpoint = CompletableDeferred<Unit>()
+        enqueue(ReaderCommit { checkpoint.complete(Unit) })
+        checkpoint.await()
     }
 
     private fun loadLocked() {
@@ -274,7 +296,8 @@ class ArchiveRepository(context: Context) {
                     { checkActive() }, { onProgress(if (compressImages) "Preparing and compressing images" else "Preparing previews", it) })
                 checkActive()
                 onProgress("Saving library", null)
-                val restoredPath = catalogRecords.firstOrNull { it.id == id }?.currentPagePath?.takeIf { path -> pages.any { it.originalPath == path } }
+                val previous = catalogRecords.firstOrNull { it.id == id }
+                val restoredPath = previous?.currentPagePath?.takeIf { path -> pages.any { it.originalPath == path } }
                 var record = ArchiveRecord(id, prepared.name, format, sortedPages(pages), System.currentTimeMillis(), restoredPath, 0,
                     accessSequence = nextAccessSequence(), storageDirectory = "$id-${UUID.randomUUID()}",
                     sourceIdentity = sourceIdentity, sourceDigest = sourceDigest)
@@ -285,6 +308,7 @@ class ArchiveRepository(context: Context) {
                     record = record.copy(bytes = allocated, isTemporary = allocated > cacheBudget)
                 }
                 writeAtomic(File(images, "manifest.json"), encodeRecord(record).toString())
+                if (!record.isTemporary) record = record.copy(readingDirectionOverride = previous?.readingDirectionOverride)
                 val isTemporary = record.isTemporary
                 val destination = archiveDirectory(record)
                 val previousRecords = catalogRecords.filter {
@@ -427,6 +451,7 @@ class ArchiveRepository(context: Context) {
 
     /** withContext can discard a successful worker result if its caller was cancelled meanwhile. */
     private suspend fun acquireArchive(block: suspend () -> ArchiveRecord): ArchiveRecord {
+        awaitReaderWrites()
         var acquiredId: String? = null
         try {
             return withContext(Dispatchers.IO) { block().also { acquiredId = it.id } }
@@ -447,6 +472,7 @@ class ArchiveRepository(context: Context) {
     }
 
     suspend fun remove(id: String) = withContext(Dispatchers.IO) {
+        awaitReaderWrites()
         mutex.withLock {
             loadLocked()
             val record = catalogRecords.firstOrNull { it.id == id } ?: return@withLock
@@ -458,6 +484,7 @@ class ArchiveRepository(context: Context) {
     }
 
     suspend fun clear() = withContext(Dispatchers.IO) {
+        awaitReaderWrites()
         mutex.withLock {
             loadLocked()
             val old = catalogRecords
@@ -769,6 +796,7 @@ class ArchiveRepository(context: Context) {
         put("storageDirectory", record.storageDirectory); put("id", record.id); put("title", record.title); put("format", record.format)
         put("sourceIdentity", record.sourceIdentity ?: JSONObject.NULL); put("sourceDigest", record.sourceDigest ?: JSONObject.NULL)
         put("accessSequence", record.accessSequence); put("lastOpened", record.lastOpened); put("currentPagePath", record.currentPagePath ?: JSONObject.NULL)
+        record.readingDirectionOverride?.let { put("readingDirectionOverride", it) }
         put("visible", record.visible); put("bytes", record.bytes); put("available", record.available); put("temporary", record.isTemporary)
         put("pages", JSONArray().apply {
             record.pages.forEach { page -> put(JSONObject().apply {
@@ -800,7 +828,8 @@ class ArchiveRepository(context: Context) {
             json.optBoolean("available", true), json.optBoolean("temporary", false), json.optLong("accessSequence", 0),
             json.optString("storageDirectory", id).also { validateStorageDirectory(id, it) },
             if (json.isNull("sourceIdentity")) null else json.getString("sourceIdentity"),
-            if (json.isNull("sourceDigest")) null else json.getString("sourceDigest"), json.optBoolean("visible", true))
+            if (json.isNull("sourceDigest")) null else json.getString("sourceDigest"), json.optBoolean("visible", true),
+            readingDirectionOverride = json.opt("readingDirectionOverride") as? Boolean)
     }
 
     private fun validateId(id: String) {

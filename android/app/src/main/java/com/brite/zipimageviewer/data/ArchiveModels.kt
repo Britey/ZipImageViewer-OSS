@@ -26,6 +26,7 @@ data class ArchiveRecord(
     val sourceIdentity: String? = null,
     val sourceDigest: String? = null,
     val visible: Boolean = true,
+    val readingDirectionOverride: Boolean? = null,
 )
 
 data class CacheLimits(

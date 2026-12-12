@@ -2,6 +2,7 @@ package com.brite.zipimageviewer
 
 import android.app.Application
 import android.net.Uri
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -82,6 +83,18 @@ class AppCoordinator private constructor(private val application: Application) {
         readerSessionId = java.util.UUID.randomUUID().toString()
         readerSurface = com.brite.zipimageviewer.reader.ReaderSurfaceState(count = archive.pages.size)
         readerTool = null; readerNoticePending = archive.isTemporary; readerAdapter = null; seekSequence = -1
+    }
+    suspend fun setArchiveDirection(id: String, reversed: Boolean?) {
+        val record = requireNotNull(currentArchive)
+        require(id == readerSessionId && !record.isTemporary) { "Reading direction cannot be saved for this session." }
+        val written = CompletableDeferred<Boolean>()
+        repository.queueDirection(record.id, reversed) { saved ->
+            // The process still owns this session if React disconnects while waiting.
+            if (saved != null && id == readerSessionId) currentArchive = saved
+            written.complete(saved != null)
+        }
+        check(written.await()) { "The reading direction could not be saved." }
+        require(id == readerSessionId) { "That reader session has already closed." }
     }
     fun readerAction(id: String, action: String, page: Int?, scrubbing: Boolean, sequence: Long?) {
         require(id == readerSessionId && currentArchive != null) { "That reader session has already closed." }
