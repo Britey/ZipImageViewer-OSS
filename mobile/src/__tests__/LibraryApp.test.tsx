@@ -165,6 +165,36 @@ it.each(['Café.cbz', 'Cafe\u0301.cbz'])('finds accented iOS archive title %s wi
   expect(tree.root.findByType(FlatList).props.data.map((a: {id: string}) => a.id)).toEqual(['accent']);
 });
 
+it('combines offline and search filters without changing native recency or losing ties', async () => {
+  const state = snapshot();
+  const item = {available: true, retainedBytes: 12, pageCount: 3, progress: 0, lastOpenedAt: '2026-01-01'};
+  state.archives = [{...item, id: 'z', title: 'Volume 10'}, {...item, id: 'b', title: 'Volume 2'},
+    {...item, id: 'x', title: 'Other', available: false, retainedBytes: 0},
+    {...item, id: 'a', title: 'Volume 2', retainedBytes: 42}];
+  await mount(state);
+  const ids = () => tree.root.findByType(FlatList).props.data.map((a: {id: string}) => a.id);
+  const press = async (testID: string) => act(async () => tree.root.findByProps({testID}).props.onPress());
+  const sort = async (label: string) => act(async () => tree.root.findByProps({accessibilityLabel: 'Sort archives: ' + label}).props.onPress());
+  expect(ids()).toEqual(['z', 'b', 'x', 'a']);
+  await press('libraryFilters');
+  await sort('Title');
+  expect(ids()).toEqual(['x', 'a', 'b', 'z']);
+  await sort('Largest first');
+  expect(ids()).toEqual(['a', 'b', 'z', 'x']);
+  await sort('Recently opened');
+  expect(ids()).toEqual(['z', 'b', 'x', 'a']);
+  await act(async () => tree.root.findByType(Toggle).props.onChange(true));
+  await press('libraryFiltersDone');
+  expect(ids()).toEqual(['z', 'b', 'a']);
+  await act(async () => tree.root.findByProps({testID: 'searchArchives'}).props.onChangeText('other'));
+  expect(ids()).toEqual([]);
+  expect(tree.root.findAllByType(Label).some(l => l.props.children === '0 of 4')).toBe(true);
+  await press('clearLibraryFilters');
+  expect(tree.root.findByProps({testID: 'searchArchives'}).props.value).toBe('');
+  expect(ids()).toEqual(['z', 'b', 'x', 'a']);
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
 it('preserves Android case-only archive search', async () => {
   jest.replaceProperty(Platform, 'OS', 'android');
   const state = snapshot();

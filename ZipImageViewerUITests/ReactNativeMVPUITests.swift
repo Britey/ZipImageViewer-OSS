@@ -325,6 +325,34 @@ final class ReactNativeMVPUITests: XCTestCase {
     }
 
     @MainActor
+    func testLibraryCombinesAndClearsOfflineAndSearchFilters() throws {
+        let app = try launch(fixture: "plain", fileExtension: "cbz")
+        XCTAssertTrue(app.buttons["readerClose"].waitForExistence(timeout: 30))
+        app.buttons["readerClose"].tap()
+        let filters = app.buttons["libraryFilters"]
+        XCTAssertTrue(filters.waitForExistence(timeout: 10))
+        filters.tap()
+        let size = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Sort archives: Largest first")).firstMatch
+        XCTAssertTrue(size.waitForExistence(timeout: 10))
+        size.tap()
+        app.switches["Available offline only"].tap()
+        app.buttons["libraryFiltersDone"].tap()
+        let search = app.textFields["searchArchives"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("no such title\n")
+        let clear = app.buttons["clearLibraryFilters"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 10))
+        if !clear.isHittable { app.swipeUp() }
+        clear.tap()
+        XCTAssertTrue(app.buttons["Resume reading"].waitForExistence(timeout: 10))
+        filters.tap()
+        XCTAssertTrue(app.switches["Available offline only"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.switches["Available offline only"].value as? String, "0")
+        XCTAssertTrue(size.isSelected)
+    }
+
+    @MainActor
     func testEncryptedZIPRetryAndResume() throws {
         try verifyRetryAndResume("zip")
     }
