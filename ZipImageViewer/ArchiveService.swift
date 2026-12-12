@@ -123,8 +123,8 @@ final class ArchiveService {
         var result: Result<Preparation, Error>?
         NSFileCoordinator().coordinate(readingItemAt: sourceURL, options: [], error: &coordinationError) { readableURL in
             result = Result {
-                let sourceSize = try readableURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
-                guard let sourceSize, sourceSize >= 0, UInt64(sourceSize) <= ArchiveExtractionLimits.default.maximumTotalBytes else {
+                guard let sourceSize = try ArchiveSourceCopier.freshSize(of: readableURL),
+                      sourceSize <= ArchiveExtractionLimits.default.maximumTotalBytes else {
                     throw ArchiveImportError.resourceLimit("The archive exceeds the source size limit.")
                 }
                 let signature = try ArchiveIdentity.signature(for: readableURL, identityURL: sourceURL, cancellation: cancellation.checkCancellation)
@@ -141,7 +141,7 @@ final class ArchiveService {
                     let destination = directory.appendingPathComponent("SelectedArchive.\(sourceURL.pathExtension)")
                     onStage?(ImportPresentationState(stage: .copying, filename: sourceURL.lastPathComponent, canCancel: canCancel))
                     let copier = ArchiveSourceCopier(maximumBytes: ArchiveExtractionLimits.default.maximumTotalBytes,
-                                                      expectedSize: UInt64(sourceSize))
+                                                      expectedSize: sourceSize)
                     try copier.copy(readableURL, to: destination, cancellation: cancellation) { fraction in
                         onStage?(ImportPresentationState(stage: .copying, filename: sourceURL.lastPathComponent,
                                                          progress: fraction, canCancel: canCancel))

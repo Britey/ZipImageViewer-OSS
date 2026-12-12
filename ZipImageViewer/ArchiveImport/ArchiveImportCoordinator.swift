@@ -192,7 +192,7 @@ final class ArchiveImportCoordinator {
             var prepared: Result<CopyResult, Error>?
             NSFileCoordinator().coordinate(readingItemAt: source, options: [], error: &coordinationError) { readableURL in
                 prepared = Result {
-                    let size = try readableURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    let size = try ArchiveSourceCopier.freshSize(of: readableURL)
                     let signature = try ArchiveIdentity.signature(for: readableURL, identityURL: source,
                                                                  cancellation: current.cancellation.checkCancellation)
                     if let session = try store.acquire(signature: signature) {
@@ -200,7 +200,7 @@ final class ArchiveImportCoordinator {
                     }
                     try FileManager.default.createDirectory(at: current.directory, withIntermediateDirectories: true)
                     // 7z limits apply to extracted pages, not the compressed source.
-                    let copier = ArchiveSourceCopier(maximumBytes: nil, expectedSize: size.flatMap { UInt64(exactly: $0) })
+                    let copier = ArchiveSourceCopier(maximumBytes: nil, expectedSize: size)
                     report(copier.expectedSize == nil ? nil : 0)
                     try access.copy(readableURL, current.archive, copier, current.cancellation) { report($0) }
                     try current.cancellation.checkCancellation()

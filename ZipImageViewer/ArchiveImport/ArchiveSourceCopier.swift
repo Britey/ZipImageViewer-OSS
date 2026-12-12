@@ -13,6 +13,14 @@ struct ArchiveSourceCopier {
         return free.uint64Value
     }
 
+    /// A coordinated URL can still cache the size of a previous file at this path.
+    static func freshSize(of source: URL) throws -> UInt64? {
+        var url = source
+        url.removeCachedResourceValue(forKey: .fileSizeKey)
+        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        return size.flatMap { UInt64(exactly: $0) }
+    }
+
     func copy(_ source: URL, to destination: URL, cancellation: ArchiveCancellationToken,
               progress: (Double) -> Void) throws {
         try cancellation.checkCancellation()
@@ -20,6 +28,8 @@ struct ArchiveSourceCopier {
             throw ArchiveImportError.resourceLimit("The archive exceeds the source size limit.")
         }
         let directory = destination.deletingLastPathComponent()
+        let diskCheckInterval = 8 * 1024 * 1024
+        let readSize = min(chunkSize, diskCheckInterval)
         func budget(required: UInt64) throws -> UInt64 {
             let free = try availableBytes(directory)
             guard free >= minimumFreeBytes, free - minimumFreeBytes >= required else {
@@ -27,7 +37,7 @@ struct ArchiveSourceCopier {
             }
             // Charge each write against the last reading. Recheck at least
             // every 8 MiB, and sooner when approaching the disk reserve.
-            return min(free - minimumFreeBytes, 8 * 1024 * 1024)
+            return min(free - minimumFreeBytes, UInt64(diskCheckInterval))
         }
         var remaining = try budget(required: expectedSize ?? 0)
         let input = try FileHandle(forReadingFrom: source)
@@ -41,7 +51,7 @@ struct ArchiveSourceCopier {
         var lastUpdate = -Double.infinity
         while true {
             try cancellation.checkCancellation()
-            guard let data = try input.read(upToCount: chunkSize), !data.isEmpty else { break }
+            guard let data = try input.read(upToCount: readSize), !data.isEmpty else { break }
             try cancellation.checkCancellation()
             let count = UInt64(data.count)
             if let maximumBytes, count > maximumBytes - total {

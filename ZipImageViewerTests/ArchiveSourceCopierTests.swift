@@ -26,6 +26,15 @@ final class ArchiveSourceCopierTests: XCTestCase {
         }
     }
 
+    func testFreshSizeTracksReplacementsAtTheSameURL() throws {
+        try withSource { _, url in
+            for length in [8, 3, 12] {
+                try Data(repeating: 0, count: length).write(to: url)
+                XCTAssertEqual(try ArchiveSourceCopier.freshSize(of: url), UInt64(length))
+            }
+        }
+    }
+
     func testChangedLengthCannotReportSuccess() throws {
         for expected: UInt64 in [0, 7, 9] {
             try withSource { source, destination in
