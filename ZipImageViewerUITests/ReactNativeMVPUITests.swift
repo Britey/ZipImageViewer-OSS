@@ -325,6 +325,32 @@ final class ReactNativeMVPUITests: XCTestCase {
     }
 
     @MainActor
+    func testArchiveDirectionPersistsAndResetsToTheLibraryDefault() throws {
+        let id = UUID().uuidString
+        let app = try launch(fixture: "plain", fileExtension: "zip", id: id)
+        XCTAssertTrue(app.buttons["readerSettings"].waitForExistence(timeout: 30))
+        app.buttons["readerSettings"].tap()
+        chooseSetting("This archive: Right to left", in: app)
+        app.buttons["readerSettingsDone"].tap()
+        app.swipeRight()
+        expectPage(2, in: app)
+        app.buttons["readerClose"].tap()
+        XCTAssertTrue(app.staticTexts["67% read"].waitForExistence(timeout: 10))
+        app.terminate()
+        let reopened = try launch(id: id)
+        XCTAssertTrue(reopened.buttons["Resume reading"].waitForExistence(timeout: 30))
+        reopened.buttons["Resume reading"].tap()
+        expectPage(2, in: reopened)
+        reopened.swipeRight()
+        expectPage(3, in: reopened)
+        reopened.buttons["readerSettings"].tap()
+        chooseSetting("This archive: Use default", in: reopened)
+        reopened.buttons["readerSettingsDone"].tap()
+        reopened.swipeRight()
+        expectPage(2, in: reopened)
+    }
+
+    @MainActor
     func testLibraryCombinesAndClearsOfflineAndSearchFilters() throws {
         let app = try launch(fixture: "plain", fileExtension: "cbz")
         XCTAssertTrue(app.buttons["readerClose"].waitForExistence(timeout: 30))

@@ -74,6 +74,23 @@ it('renders shared reader settings without exposing destructive storage actions'
   await act(async () => tree.root.findAllByType(Toggle).find(n => n.props.title === 'Animate page turns')!.props.onChange(true));
   expect(dispatch).toHaveBeenCalledWith({type: 'updatePreferences', preferences: {...s.preferences, animate: true}});
 });
+it('shows effective tap actions while keeping the library direction out of archive edits', async () => {
+  const s = state();
+  Object.assign(s.reader!.ui!, {tool: 'settings', directionOverride: 'rtl'});
+  await mount(s);
+  const direction = () => tree.root.findAllByType(Choices).find(n => n.props.title === 'This archive')!;
+  expect(direction().props.value).toBe('rtl');
+  expect(tree.root.findByProps({accessibilityLabel: 'Left tap area 30 percent, next page. Right tap area 70 percent, previous page.'})).toBeDefined();
+  await act(async () => tree.root.findAllByType(Toggle).find(n => n.props.title === 'Show page slider')!.props.onChange(false));
+  expect(dispatch).toHaveBeenLastCalledWith({type: 'updatePreferences', preferences: {...s.preferences, showSlider: false}});
+  await act(async () => direction().props.onChange('default'));
+  expect(dispatch).toHaveBeenLastCalledWith({type: 'setArchiveDirection', readerId: 'session-42', direction: 'default'});
+  Object.assign(s.reader!.ui!, {directionOverride: 'default', temporary: true});
+  setState({...s, revision: 2});
+  await act(async () => tree.update(<ReaderApp/>));
+  expect(direction().props.disabled).toBe(true);
+  expect(tree.root.findByProps({accessibilityLabel: 'Left tap area 30 percent, previous page. Right tap area 70 percent, next page.'})).toBeDefined();
+});
 it('routes temporary-copy acknowledgement to the native session', async () => {
   const s = state(); s.reader!.ui!.temporary = true; s.reader!.ui!.noticePending = true; await mount(s);
   expect(tree.root.findByType(Modal).props.visible).toBe(true);

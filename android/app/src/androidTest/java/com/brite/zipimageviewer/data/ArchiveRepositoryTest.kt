@@ -8,6 +8,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -241,6 +244,37 @@ class ArchiveRepositoryTest {
         assertFalse(repository.pageFile(oldest, oldest.pages.first()).exists())
         assertTrue(repository.pageFile(newest, newest.pages.first()).exists())
         repository.closeArchive(newest.id)
+    }
+
+    @Test fun importRemoveAndClearFollowQueuedReaderWrites() = runBlocking {
+        val uri = Uri.fromFile(fixture("plain.zip"))
+        val first = repository.importArchive(uri)
+        val id = first.id
+        val path = first.pages.last().originalPath
+        withTimeout(30_000) {
+            withContext(Dispatchers.Main) {
+                var saved: ArchiveRecord? = null
+                fun finishWithDirection(reversed: Boolean) {
+                    saved = null
+                    repository.queueDirection(id, reversed) { saved = it }
+                    repository.finishReader(id, path)
+                }
+                finishWithDirection(true)
+                val reopened = repository.importArchive(uri)
+                assertEquals(true, reopened.readingDirectionOverride)
+                assertEquals(path, reopened.currentPagePath)
+                finishWithDirection(false)
+                repository.remove(id)
+                assertEquals(false, saved?.readingDirectionOverride)
+                assertTrue(repository.archives.value.isEmpty())
+                val replacement = repository.importArchive(uri)
+                assertNull(replacement.readingDirectionOverride)
+                finishWithDirection(true)
+                repository.clear()
+                assertEquals(true, saved?.readingDirectionOverride)
+                assertTrue(repository.archives.value.isEmpty())
+            }
+        }
     }
 
     @Test fun missingCachedImagesAreReportedUnavailableAndReimportRepairsThem() = runBlocking {

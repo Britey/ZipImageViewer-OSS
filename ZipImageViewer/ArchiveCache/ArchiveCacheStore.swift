@@ -205,7 +205,8 @@ final class ArchiveCacheStore: @unchecked Sendable {
             let oldCatalog = catalog
             let previous = catalog.records.first { $0.manifest.signature == signature }
             let record = ArchiveCacheRecord(manifest: manifest, lastOpenedAt: now(), accessSequence: catalog.accessSequence + 1,
-                position: previous?.position ?? ArchiveReadingPosition(), isAvailable: true, isVisible: true)
+                position: previous?.position ?? ArchiveReadingPosition(), isAvailable: true, isVisible: true,
+                readingDirectionOverride: manifest.isTemporary ? nil : previous?.readingDirectionOverride)
             try cancellation?()
             try willCommit?()
             try fileManager.moveItem(at: staging, to: entryDirectory(id))
@@ -236,6 +237,20 @@ final class ArchiveCacheStore: @unchecked Sendable {
                 session.cleanupWarning = "The archive opened, but some cached files could not be removed. \(error.localizedDescription)"
             }
             return session
+        }
+    }
+
+    func setReadingDirection(archiveID: UUID, reversed: Bool?) throws {
+        try queue.sync {
+            try ensureLoaded()
+            guard let index = catalog.records.firstIndex(where: { $0.manifest.id == archiveID }),
+                  catalog.records[index].isAvailable, !catalog.records[index].manifest.isTemporary else {
+                throw ArchiveCacheError.unavailable
+            }
+            let previous = catalog
+            catalog.records[index].readingDirectionOverride = reversed
+            do { try persist() }
+            catch { catalog = previous; throw error }
         }
     }
 
@@ -361,7 +376,8 @@ final class ArchiveCacheStore: @unchecked Sendable {
         return ArchiveReaderSession(archiveID: id,
             imageURLs: record.manifest.pages.map { root.appendingPathComponent($0.storedRelativePath) },
             imageRoot: root, position: record.position, isTemporary: record.manifest.isTemporary,
-            displayName: record.manifest.displayName, pageMetadata: metadata, previewURLs: previews) { [self] in
+            displayName: record.manifest.displayName, pageMetadata: metadata, previewURLs: previews,
+            readingDirectionOverride: record.readingDirectionOverride) { [self] in
                 queue.async { [self] in
                     leases[id] = max(0, (leases[id] ?? 1) - 1)
                     if leases[id] == 0 {

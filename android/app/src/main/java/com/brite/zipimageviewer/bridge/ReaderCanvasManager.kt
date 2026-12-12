@@ -46,7 +46,10 @@ class ReaderCanvasView(context: ThemedReactContext) : FrameLayout(context) {
                 val pages = remember(value) { record.pages.map { ReaderPage(it.originalPath,
                     model.repository.pageFile(record, it), it.modifiedAt, it.createdAt, model.repository.previewFile(record, it)) } }
                 MaterialTheme(colorScheme = darkColorScheme()) {
-                    ReaderScreen(record.title, pages, model.readerPagePath, model.preferences, model::updatePreferences,
+                    val defaults = model.preferences
+                    val effective = record.readingDirectionOverride?.let { defaults.copy(reversed = it) } ?: defaults
+                    ReaderScreen(record.title, pages, model.readerPagePath, effective,
+                        { model.updatePreferences(it.copy(reversed = model.preferences.reversed)) },
                         model::progress, model::closeReader, retainImageWork = { model.repository.retainImageWork(record.id) }, shared = adapter)
                 }
             }

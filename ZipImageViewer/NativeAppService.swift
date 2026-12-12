@@ -37,6 +37,7 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
     private var session: ArchiveReaderSession?
     private var readerID: String?
     private var readerUI: [String: Any]?
+    private var readerEditPending = false
     private var readerTool: String?
     private var readerNotice: String?
     private var readerNoticePending = false
@@ -307,6 +308,23 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
                 reader.performSharedAction(action, page: nil, scrubbing: false)
             default: throw ServiceError.invalidCommand
             }
+        case "setArchiveDirection":
+            guard let id = command["readerId"] as? String, id == readerID, let opened = session,
+                  !readerEditPending, !opened.isTemporary, readerUI?["sorting"] as? Bool == false else { throw ServiceError.staleOperation }
+            let reversed: Bool?
+            switch command["direction"] as? String {
+            case "default": reversed = nil
+            case "ltr": reversed = false
+            case "rtl": reversed = true
+            default: throw ServiceError.invalidCommand
+            }
+            // MainActor can accept another command while the store is writing.
+            readerEditPending = true
+            defer { readerEditPending = false }
+            try await onWorker { try self.cacheStore.setReadingDirection(archiveID: opened.archiveID, reversed: reversed) }
+            guard readerID == id else { throw ServiceError.staleOperation }
+            opened.readingDirectionOverride = reversed
+            preferencesChanged()
         case "updatePreferences":
             guard let raw = command["preferences"] as? [String: Any] else { throw ServiceError.invalidCommand }
             preferencesStore.update(try Self.decodePreferences(raw))
@@ -625,7 +643,7 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
             controller.retainImageWork = { opened.retainForImageWork() }
             controller.currentIndex = opened.restoredIndex(in: images)
             controller.archiveTitle = opened.displayName
-            controller.applyPreferences(self.preferencesStore.preferences)
+            controller.applyPreferences(self.readerPreferences)
             controller.onPositionChange = { [weak self] url, index in self?.scheduleProgress(opened, url, index) }
             controller.onFlushProgress = { [weak self] in self?.flushProgress() }
             controller.onClose = { [weak self] in self?.close(opened) }
@@ -697,8 +715,14 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
         if let reader { reader.performSharedAction("seek", page: reader.currentIndex + 1, scrubbing: false) }
     }
 
+    private var readerPreferences: ReaderPreferences {
+        var preferences = preferencesStore.preferences
+        if let reversed = session?.readingDirectionOverride { preferences.readingDirectionReversed = reversed }
+        return preferences
+    }
+
     @objc private func preferencesChanged() {
-        reader?.applyPreferences(preferencesStore.preferences)
+        reader?.applyPreferences(readerPreferences)
         changed()
     }
 
@@ -770,6 +794,7 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
                 var surface = readerUI ?? ["page": 0, "count": opened.imageURLs.count, "displayedPage": NSNull(),
                     "controls": true, "sorting": true, "failed": false, "detailFailed": false]
                 surface["sequence"] = seekSequence
+                surface["directionOverride"] = opened.readingDirectionOverride.map { $0 ? "rtl" : "ltr" } ?? "default"
                 surface["tool"] = readerTool as Any? ?? NSNull()
                 surface["temporary"] = opened.isTemporary
                 surface["noticePending"] = readerNoticePending

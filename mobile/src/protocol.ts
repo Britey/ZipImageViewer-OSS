@@ -18,9 +18,11 @@ export type CachePreview = {
   token: string; limits: CacheLimits; victims: Array<{id: string; title: string}>;
   changed: boolean; reclaimedBytes?: number;
 };
+export type ArchiveDirection = 'default' | 'ltr' | 'rtl';
 export type ReaderUI = {
   page: number; count: number; displayedPage: number | null; controls: boolean; sorting: boolean;
   failed: boolean; detailFailed: boolean; tool: 'jump' | 'pages' | 'settings' | 'help' | null;
+  directionOverride?: ArchiveDirection;
   sequence?: number; temporary: boolean; noticePending: boolean; notice?: string;
 };
 export type Reader = {id: string; title: string; archiveId?: string; ui?: ReaderUI};
@@ -47,6 +49,7 @@ export type Command =
   | {type: 'closeReader'}
   | {type: 'readerAction'; readerId: string; action: ReaderAction; page?: number; scrubbing?: boolean; sequence?: number}
   | {type: 'presentationReady'}
+  | {type: 'setArchiveDirection'; readerId: string; direction: ArchiveDirection}
   | {type: 'updatePreferences'; preferences: ReaderPreferences}
   | {type: 'setCompression'; enabled: boolean}
   | {type: 'removeArchive'; id: string}

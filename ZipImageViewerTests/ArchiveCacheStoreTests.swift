@@ -37,6 +37,50 @@ final class ArchiveCacheStoreTests: XCTestCase {
         reopened.release()
     }
 
+    func testDirectionFollowsMatchingContentAcrossCacheLossAndCanReturnToDefault() throws {
+        let first = try publish("a")
+        let other = try publish("b")
+        try store.setReadingDirection(archiveID: first.archiveID, reversed: true)
+        first.release()
+        other.release()
+        _ = try store.list()
+        store = newStore()
+        let reopened = try store.acquire(id: first.archiveID)
+        XCTAssertEqual(reopened.readingDirectionOverride, true)
+        let unaffected = try store.acquire(id: other.archiveID)
+        XCTAssertNil(unaffected.readingDirectionOverride)
+        unaffected.release()
+        reopened.release()
+        _ = try store.list()
+        try FileManager.default.removeItem(at: first.imageURLs[0])
+        store = newStore()
+        let restored = try publish("a")
+        XCTAssertNotEqual(restored.archiveID, first.archiveID)
+        XCTAssertEqual(restored.readingDirectionOverride, true)
+        try store.setReadingDirection(archiveID: restored.archiveID, reversed: nil)
+        let reset = try store.acquire(id: restored.archiveID)
+        XCTAssertNil(reset.readingDirectionOverride)
+        reset.release()
+        try store.setReadingDirection(archiveID: restored.archiveID, reversed: false)
+        restored.release()
+        let replacement = try publish("changed", sourceIdentity: "source-a")
+        XCTAssertNil(replacement.readingDirectionOverride)
+        replacement.release()
+    }
+
+    func testFailedDirectionWriteLeavesCatalogUnchanged() throws {
+        let opened = try publish("a")
+        let url = root.appendingPathComponent("support/recent-archives.json")
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try store.setReadingDirection(archiveID: opened.archiveID, reversed: true))
+        try FileManager.default.removeItem(at: url)
+        let retry = try store.acquire(id: opened.archiveID)
+        XCTAssertNil(retry.readingDirectionOverride)
+        retry.release()
+        opened.release()
+    }
+
     func testCountLimitProtectsAllLeasesThenEvictsLeastRecentOnRelease() throws {
         try store.updatePreferences(ArchiveCachePreferences(maximumArchiveCount: 1))
         let a = try publish("a")

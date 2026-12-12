@@ -84,6 +84,7 @@ final class ArchiveReaderSession {
     let isTemporary: Bool
     let pageMetadata: [URL: ArchivePreparedPage]
     let previewURLs: [URL: URL]
+    var readingDirectionOverride: Bool?
     var cleanupWarning: String?
     private let imageRoot: URL
     private let releaseAction: () -> Void
@@ -95,6 +96,7 @@ final class ArchiveReaderSession {
     init(archiveID: UUID, imageURLs: [URL], imageRoot: URL,
          position: ArchiveReadingPosition, isTemporary: Bool, displayName: String = "Archive",
          pageMetadata: [URL: ArchivePreparedPage] = [:], previewURLs: [URL: URL] = [:],
+         readingDirectionOverride: Bool? = nil,
          release: @escaping () -> Void) {
         self.archiveID = archiveID
         self.displayName = displayName
@@ -104,6 +106,7 @@ final class ArchiveReaderSession {
         self.isTemporary = isTemporary
         self.pageMetadata = pageMetadata
         self.previewURLs = previewURLs
+        self.readingDirectionOverride = readingDirectionOverride
         self.releaseAction = release
     }
 
@@ -240,6 +243,7 @@ struct ArchiveCacheRecord: Codable {
     var position: ArchiveReadingPosition
     var isAvailable: Bool
     var isVisible: Bool
+    var readingDirectionOverride: Bool?
 }
 
 struct ArchiveCacheCatalog: Codable {

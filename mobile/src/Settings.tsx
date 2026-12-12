@@ -1,6 +1,6 @@
 import React from 'react';
 import {StyleSheet, Text, View} from 'react-native';
-import type {Command, ReaderPreferences, Snapshot} from './protocol';
+import type {ArchiveDirection, Command, ReaderPreferences, Snapshot} from './protocol';
 import {RangePreference} from './RangePreference';
 import {Action, Choices, Label, Meter, Section, Toggle, formatBytes, usePalette} from './controls';
 
@@ -15,6 +15,9 @@ export function Settings({snapshot: s, dispatch, disabled, showHelp, clearArchiv
     void dispatch({type: 'previewCacheLimits', limits: {maximumBytes, maximumArchiveCount}});
   };
   const p = s.preferences;
+  const reader = readerOnly ? s.reader : null;
+  const direction = reader?.ui?.directionOverride ?? 'default';
+  const reversed = direction === 'default' ? p.reversed : direction === 'rtl';
   const byteLimits = [...new Set([500e6, 1e9, 2e9, 5e9, 10e9, s.cache.maximumBytes])].sort((a, b) => a - b);
   const archiveLimits = [...new Set([-1, 5, 10, 20, 50, s.cache.maximumArchiveCount ?? -1])].sort((a, b) => a - b);
   const left = Math.round(p.tapRatio * 100);
@@ -29,19 +32,25 @@ export function Settings({snapshot: s, dispatch, disabled, showHelp, clearArchiv
       <Toggle title="Animate page turns" value={p.animate} disabled={disabled} onChange={v => update('animate', v)}/>
     </Section>
     <Section title="Page turning" footer={<Label variant="caption" muted>Reversing direction swaps the actions and keeps these widths.</Label>}>
-      <Choices title="Reading direction" value={p.reversed ? 'rtl' : 'ltr'} disabled={disabled}
-        options={[{value: 'ltr', title: 'Left to right'}, {value: 'rtl', title: 'Right to left'}]} onChange={v => update('reversed', v === 'rtl')}/>
+      {reader ? <>
+        <Choices<ArchiveDirection> title="This archive" value={direction} disabled={disabled || reader.ui?.temporary}
+          options={[{value: 'default', title: 'Use default'}, {value: 'ltr', title: 'Left to right'}, {value: 'rtl', title: 'Right to left'}]}
+          onChange={value => {void dispatch({type: 'setArchiveDirection', readerId: reader.id, direction: value});}}/>
+        <Label variant="caption" muted>{reader.ui?.temporary ? 'Temporary archives use the library default. ' : ''}
+          Library default is {p.reversed ? 'right to left' : 'left to right'}.</Label>
+      </> : <Choices title="Reading direction" value={p.reversed ? 'rtl' : 'ltr'} disabled={disabled}
+        options={[{value: 'ltr', title: 'Left to right'}, {value: 'rtl', title: 'Right to left'}]} onChange={v => update('reversed', v === 'rtl')}/>}
       <View style={st.tapZones}>
         <Choices title="Left tap area width" value={p.tapRatio} disabled={disabled}
           options={[0.1, 0.3, 0.5, 0.7, 0.9].map(value => ({value, title: `${Math.round(value * 100)}%`}))} onChange={v => update('tapRatio', v)}/>
-        <View accessible accessibilityLabel={`Left tap area ${left} percent, ${p.reversed ? 'next' : 'previous'} page. Right tap area ${100 - left} percent, ${p.reversed ? 'previous' : 'next'} page.`}
+        <View accessible accessibilityLabel={`Left tap area ${left} percent, ${reversed ? 'next' : 'previous'} page. Right tap area ${100 - left} percent, ${reversed ? 'previous' : 'next'} page.`}
           style={[st.diagram, {borderColor: c.line}]}>
           <View testID="leftTapArea" style={{...st.zone, width: `${p.tapRatio * 100}%`, backgroundColor: c.accent}}/>
           <View testID="rightTapArea" style={{...st.zone, width: `${(1 - p.tapRatio) * 100}%`, backgroundColor: c.accentSoft}}/>
         </View>
         <View style={st.legend} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
-          <Text style={[st.legendText, {color: c.text}]}><Text style={{color: c.accent}}>●</Text> {p.reversed ? 'Next' : 'Previous'} · {left}%</Text>
-          <Text style={[st.legendText, {color: c.text}]}>{p.reversed ? 'Previous' : 'Next'} · {100 - left}% <Text style={{color: c.muted}}>○</Text></Text>
+          <Text style={[st.legendText, {color: c.text}]}><Text style={{color: c.accent}}>●</Text> {reversed ? 'Next' : 'Previous'} · {left}%</Text>
+          <Text style={[st.legendText, {color: c.text}]}>{reversed ? 'Previous' : 'Next'} · {100 - left}% <Text style={{color: c.muted}}>○</Text></Text>
         </View>
       </View>
     </Section>

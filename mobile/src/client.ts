@@ -51,6 +51,7 @@ export function decodeSnapshot(payload: string): Snapshot {
       (ui.displayedPage !== null && (!number(ui.displayedPage) || !Number.isInteger(ui.displayedPage) || ui.displayedPage < 1 || ui.displayedPage > ui.count)) ||
       !['controls', 'sorting', 'failed', 'detailFailed', 'temporary', 'noticePending'].every(key => boolean(ui[key])) ||
       (ui.tool !== null && !['jump', 'pages', 'settings', 'help'].includes(String(ui.tool))) ||
+      (ui.directionOverride !== undefined && (!string(ui.directionOverride) || !['default', 'ltr', 'rtl'].includes(ui.directionOverride))) ||
       (ui.notice !== undefined && !string(ui.notice)) ||
       (ui.sequence !== undefined && (!number(ui.sequence) || !Number.isSafeInteger(ui.sequence) || ui.sequence < -1))) {
       throw new Error('The native service returned invalid reader controls.');
