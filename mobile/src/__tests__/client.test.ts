@@ -102,7 +102,9 @@ it('rejects out-of-range reader identities and malformed optional library metada
   const s = snapshot();
   const ui = {page: 2, count: 10, displayedPage: 2, controls: true, sorting: false, failed: false, detailFailed: false,
     tool: null, temporary: false, noticePending: false};
-  for (const change of [{page: 11}, {displayedPage: 11}, {count: 1.5}, {tool: 'unknown'}, {controls: 'yes'}, {sequence: 1.5}]) {
+  for (const change of [{page: 11}, {displayedPage: 11}, {count: 1.5}, {tool: 'unknown'}, {controls: 'yes'}, {sequence: 1.5},
+    {directionOverride: 'left'}, {bookmarkedPages: null}, {bookmarkedPages: [2, 2]}, {bookmarkedPages: [2, 1]},
+    {bookmarkedPages: [0]}, {bookmarkedPages: [11]}, {bookmarkedPages: [1.5]}, {bookmarkedPages: ['2']}]) {
     expect(() => decodeSnapshot(JSON.stringify({...s, reader: {id: 'session', title: 'Book', ui: {...ui, ...change}}}))).toThrow();
   }
   expect(() => decodeSnapshot(JSON.stringify({...s, busy: 'yes'}))).toThrow();

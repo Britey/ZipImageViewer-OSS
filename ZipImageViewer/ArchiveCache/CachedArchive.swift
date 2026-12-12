@@ -85,6 +85,7 @@ final class ArchiveReaderSession {
     let pageMetadata: [URL: ArchivePreparedPage]
     let previewURLs: [URL: URL]
     var readingDirectionOverride: Bool?
+    var bookmarks: Set<String>
     var cleanupWarning: String?
     private let imageRoot: URL
     private let releaseAction: () -> Void
@@ -97,6 +98,7 @@ final class ArchiveReaderSession {
          position: ArchiveReadingPosition, isTemporary: Bool, displayName: String = "Archive",
          pageMetadata: [URL: ArchivePreparedPage] = [:], previewURLs: [URL: URL] = [:],
          readingDirectionOverride: Bool? = nil,
+         bookmarks: Set<String> = [],
          release: @escaping () -> Void) {
         self.archiveID = archiveID
         self.displayName = displayName
@@ -107,6 +109,7 @@ final class ArchiveReaderSession {
         self.pageMetadata = pageMetadata
         self.previewURLs = previewURLs
         self.readingDirectionOverride = readingDirectionOverride
+        self.bookmarks = bookmarks
         self.releaseAction = release
     }
 
@@ -116,6 +119,14 @@ final class ArchiveReaderSession {
         let path = url.standardizedFileURL.path
         guard path.hasPrefix(prefix) else { return nil }
         return String(path.dropFirst(prefix.count))
+    }
+
+    func bookmarkedPages(in ordered: [URL]) -> [Int] {
+        guard !bookmarks.isEmpty else { return [] }
+        return ordered.enumerated().compactMap { index, url in
+            guard let path = relativePath(for: url), bookmarks.contains(path) else { return nil }
+            return index + 1
+        }
     }
 
     func restoredIndex(in sortedImages: [URL]) -> Int {
@@ -244,6 +255,11 @@ struct ArchiveCacheRecord: Codable {
     var isAvailable: Bool
     var isVisible: Bool
     var readingDirectionOverride: Bool?
+    var bookmarks: Set<String>?
+
+    mutating func pruneBookmarks() {
+        if let bookmarks { self.bookmarks = bookmarks.intersection(manifest.relativeImagePaths) }
+    }
 }
 
 struct ArchiveCacheCatalog: Codable {

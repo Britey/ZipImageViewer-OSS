@@ -38,6 +38,7 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
     private var readerID: String?
     private var readerUI: [String: Any]?
     private var readerEditPending = false
+    private var bookmarkedPages: [Int] = []
     private var readerTool: String?
     private var readerNotice: String?
     private var readerNoticePending = false
@@ -298,6 +299,7 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
             case "seek":
                 guard let page = Self.readerInteger(command["page"]), let sequence = Self.readerInteger(command["sequence"]),
                       sequence >= 0, let reader, (1...max(1, reader.imageUrls.count)).contains(page) else { throw ServiceError.invalidCommand }
+                if command["order"] != nil || readerTool == "pages" { try requireCurrentGrid(command) }
                 if sequence > seekSequence {
                     seekSequence = sequence
                     let scrubbing = (command["scrubbing"] as? Bool) ?? false
@@ -308,6 +310,19 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
                 reader.performSharedAction(action, page: nil, scrubbing: false)
             default: throw ServiceError.invalidCommand
             }
+        case "toggleBookmark":
+            try requireCurrentGrid(command)
+            guard let id = command["readerId"] as? String, id == readerID, let opened = session,
+                  !readerEditPending, !opened.isTemporary, let reader, reader.canBookmarkCurrentPage, let page = Self.readerInteger(command["page"]),
+                  page == reader.currentIndex + 1, reader.imageUrls.indices.contains(reader.currentIndex),
+                  let path = opened.relativePath(for: reader.imageUrls[reader.currentIndex]) else { throw ServiceError.staleOperation }
+            readerEditPending = true
+            defer { readerEditPending = false }
+            let bookmarks = try await onWorker { try self.cacheStore.toggleBookmark(archiveID: opened.archiveID, relativePath: path) }
+            guard id == readerID else { throw ServiceError.staleOperation }
+            opened.bookmarks = bookmarks
+            bookmarkedPages = opened.bookmarkedPages(in: reader.imageUrls)
+            changed()
         case "setArchiveDirection":
             guard let id = command["readerId"] as? String, id == readerID, let opened = session,
                   !readerEditPending, !opened.isTemporary, readerUI?["sorting"] as? Bool == false else { throw ServiceError.staleOperation }
@@ -621,7 +636,11 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
         readerNoticePending = readerNotice != nil
         controller.sharedChromeView = ReactAppHost.shared.readerControlsView()
         controller.onReaderUIChanged = { [weak self, weak opened] value in
-            guard let self, self.session === opened else { return }
+            guard let self, let opened, self.session === opened else { return }
+            // Resolve original identities only when the canvas publishes a new order.
+            if value["sorting"] as? Bool == false, self.readerUI?["sorting"] as? Bool != false, let reader = self.reader {
+                self.bookmarkedPages = opened.bookmarkedPages(in: reader.imageUrls)
+            }
             if let previous = self.readerUI, NSDictionary(dictionary: previous).isEqual(to: value) { return }
             self.readerUI = value; self.changed()
         }
@@ -658,6 +677,14 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
             presenter.present(controller, animated: true)
             self.changed()
         }
+    }
+
+    private func requireCurrentGrid(_ command: [String: Any]) throws {
+        let prefs = preferencesStore.preferences
+        guard readerTool == "pages", readerUI?["sorting"] as? Bool == false,
+              let order = command["order"] as? [String: Any],
+              order["sortCriterion"] as? String == prefs.sortCriterion.wireValue,
+              order["descending"] as? Bool == (prefs.sortOrder == .descending) else { throw ServiceError.staleOperation }
     }
 
     private func readerBack() {
@@ -702,6 +729,7 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
         guard session === opened else { return }
         flushProgress()
         session = nil; reader = nil; readerID = nil; readerUI = nil; readerTool = nil; readerNotice = nil; readerNoticePending = false
+        bookmarkedPages = []
         // Same queue guarantees final progress precedes lease release.
         worker.async {
             opened.release()
@@ -794,6 +822,7 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
                 var surface = readerUI ?? ["page": 0, "count": opened.imageURLs.count, "displayedPage": NSNull(),
                     "controls": true, "sorting": true, "failed": false, "detailFailed": false]
                 surface["sequence"] = seekSequence
+                surface["bookmarkedPages"] = surface["sorting"] as? Bool == true ? [] : bookmarkedPages
                 surface["directionOverride"] = opened.readingDirectionOverride.map { $0 ? "rtl" : "ltr" } ?? "default"
                 surface["tool"] = readerTool as Any? ?? NSNull()
                 surface["temporary"] = opened.isTemporary

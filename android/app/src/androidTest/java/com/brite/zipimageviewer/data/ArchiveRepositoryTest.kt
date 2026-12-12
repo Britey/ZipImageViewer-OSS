@@ -277,6 +277,36 @@ class ArchiveRepositoryTest {
         }
     }
 
+    @Test fun queuedReaderEditsSurviveCacheLossAndOnlyRestoreForMatchingContent() = runBlocking {
+        val source = fixture("plain.zip")
+        val record = repository.importArchive(Uri.fromFile(source))
+        val path = record.pages.last().originalPath
+        repository.queueBookmark(record.id, path) {}
+        repository.queueDirection(record.id, true) {}
+        repository.finishReader(record.id, path)
+        repository.awaitIdle()
+        val catalog = File(context.filesDir, "archive-library/catalog.json")
+        val json = JSONObject(catalog.readText())
+        json.getJSONArray("archives").getJSONObject(0).getJSONArray("bookmarks").put(path).put("unknown.png")
+        catalog.writeText(json.toString())
+        assertTrue(repository.pageFile(record, record.pages.first()).delete())
+        val fresh = ArchiveRepository(context)
+        fresh.load()
+        assertEquals(setOf(path), fresh.archives.value.single().bookmarks)
+        val repaired = fresh.importArchive(Uri.fromFile(source))
+        assertEquals(setOf(path), repaired.bookmarks)
+        assertEquals(true, repaired.readingDirectionOverride)
+        assertEquals(path, repaired.currentPagePath)
+        fresh.closeArchive(repaired.id)
+        fresh.awaitIdle()
+        fixture("field-notes.cbz").copyTo(source, overwrite = true)
+        val changed = fresh.importArchive(Uri.fromFile(source))
+        assertTrue(changed.bookmarks.isEmpty())
+        assertNull(changed.readingDirectionOverride)
+        fresh.closeArchive(changed.id)
+        fresh.awaitIdle()
+    }
+
     @Test fun missingCachedImagesAreReportedUnavailableAndReimportRepairsThem() = runBlocking {
         val source = fixture("plain.zip")
         val record = repository.importArchive(Uri.fromFile(source))

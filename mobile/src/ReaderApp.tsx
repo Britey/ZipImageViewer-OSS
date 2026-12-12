@@ -14,6 +14,9 @@ function ReaderControls() {
   const {snapshot, error, pending, dispatch, retry, dismissError} = useNativeLibrary();
   const r = snapshot?.reader;
   const ui = r?.ui;
+  const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
+  useEffect(() => {setBookmarkedOnly(false);}, [r?.id, ui?.tool]);
+  const order = snapshot && {sortCriterion: snapshot.preferences.sortCriterion, descending: snapshot.preferences.descending};
   const [jump, setJump] = useState('');
   const {width, fontScale} = useWindowDimensions();
   const c = usePalette();
@@ -21,7 +24,9 @@ function ReaderControls() {
   const act = (action: ReaderAction, page?: number, scrubbing = false) => {
     if (!r) {return;}
     sequence.current = Math.max(sequence.current, ui?.sequence ?? -1) + 1;
-    void dispatch({type: 'readerAction', readerId: r.id, action, ...(page === undefined ? {} : {page, scrubbing, sequence: sequence.current})});
+    return dispatch({type: 'readerAction', readerId: r.id, action,
+      ...(action === 'seek' && ui?.tool === 'pages' && order ? {order} : {}),
+      ...(page === undefined ? {} : {page, scrubbing, sequence: sequence.current})});
   };
   useEffect(() => {if (ui?.tool === 'jump') {setJump(String(ui.page));}}, [r?.id, ui?.tool]);
   useEffect(() => {
@@ -79,6 +84,13 @@ function ReaderControls() {
       <Actions><Action title="Back to settings" onPress={() => act('openSettings')}/></Actions></>;
   }
   const sheetTool = !problem && !activeImport && !ui?.noticePending ? ui?.tool : undefined;
+  // Grid entries always address the full native ordering, even in the filtered list.
+  const marks = ui?.bookmarkedPages ?? [];
+  const grid = sheetTool === 'pages' && ui && !ui.sorting
+    ? bookmarkedOnly ? marks.map(page => page - 1) : Array.from({length: ui.count}, (_, i) => i)
+    : [];
+  const selected = ui ? grid.indexOf(ui.page - 1) : -1;
+  const marked = new Set(sheetTool === 'pages' ? marks : []);
   const showSlider = Boolean(snapshot?.preferences.showSlider);
   return <View pointerEvents="box-none" style={s.root}>
     {Platform.OS === 'android' && <StatusBar hidden/>}
@@ -115,25 +127,35 @@ function ReaderControls() {
         {sheetTool === 'settings' && <View style={[s.overviewHeader, {borderBottomColor: c.line}]}>
           <View style={{flex: 1}}><Label heading>Reader settings</Label></View><Action title="Done" compact kind="primary" testID="readerSettingsDone" onPress={closeTool}/>
         </View>}
-        {sheetTool === 'pages' && r ? <View style={{flex: 1}}>
-          <View style={[s.overviewHeader, {borderBottomColor: c.line}]}><View style={{flex: 1}}><Label heading>All pages</Label>
-            <Label variant="caption" muted>Page {ui!.page} of {ui!.count}</Label></View>
+        {sheetTool === 'pages' && r && ui && order ? <View style={{flex: 1}}>
+          <View style={[s.overviewHeader, {borderBottomColor: c.line}]}><View style={{flex: 1}}><Label heading>{bookmarkedOnly ? 'Bookmarked' : 'All pages'}</Label>
+            <Label variant="caption" muted>Page {ui.page} of {ui.count}</Label></View>
             <Action title="Done" compact kind="primary" testID="readerPagesDone" onPress={closeTool}/></View>
-          <FlatList key={`${columns}:${toolChanged}`} testID="thumbnailGrid" numColumns={columns} data={Array.from({length: ui!.count}, (_, i) => i)}
+          <View style={s.bookmarkActions}>
+            <Action title={marked.has(ui.page) ? 'Remove bookmark' : 'Bookmark page'} testID="bookmarkPage" compact
+              disabled={ui.temporary || ui.sorting || pending || !ui.controls || ui.page !== ui.displayedPage}
+              onPress={() => {void dispatch({type: 'toggleBookmark', readerId: r.id, page: ui.page, order});}}/>
+            {ui.temporary ? <Label variant="caption" muted>Temporary archives can’t save bookmarks.</Label> :
+              <Action title={bookmarkedOnly ? 'All pages' : `Bookmarked (${marks.length})`} testID="filterBookmarks"
+                kind="plain" compact onPress={() => setBookmarkedOnly(value => !value)}/>}
+          </View>
+          <FlatList key={`${columns}:${toolChanged}:${bookmarkedOnly}:${ui.sorting}`} testID="thumbnailGrid" numColumns={columns} data={grid}
+            ListEmptyComponent={ui.sorting ? <ActivityIndicator/> : <Label muted>No bookmarks yet. Bookmark the current page to find it here.</Label>}
             windowSize={5} initialNumToRender={columns * 3} maxToRenderPerBatch={columns * 3}
-            keyExtractor={i => String(i)} initialScrollIndex={Math.floor(Math.max(0, ui!.page - 1) / columns)}
+            keyExtractor={i => String(i)} initialScrollIndex={selected < 0 ? undefined : Math.floor(selected / columns)}
             getItemLayout={(_, index) => ({length: rowHeight,
               offset: (rowHeight) * index, index})}
             contentContainerStyle={{padding: 12}} renderItem={({item}) => {
-              const current = ui!.page === item + 1;
+              const current = ui.page === item + 1;
+              const bookmarked = marked.has(item + 1);
               return <Pressable testID={`thumbnail_${item}`} accessibilityRole="button"
-                accessibilityLabel={`Open page ${item + 1}`} accessibilityState={{selected: current, disabled: ui!.sorting || pending}}
-                disabled={ui!.sorting || pending} onPress={() => {act('seek', item + 1); act('dismissTool');}}
+                accessibilityLabel={`Open page ${item + 1}${bookmarked ? ', bookmarked' : ''}`} accessibilityState={{selected: current, disabled: ui.sorting || pending}}
+                disabled={ui.sorting || pending} onPress={async () => {if (await act('seek', item + 1)) {act('dismissTool');}}}
                 style={({pressed}) => [s.thumbnail, {width: `${100 / columns}%`, borderColor: current ? c.accent : 'transparent', backgroundColor: current ? c.accentSoft : 'transparent', opacity: pressed ? 0.7 : 1}]}>
                 <View style={[s.thumbnailImage, {backgroundColor: c.surfaceAlt}]}>
                   <NativeArchiveCover archiveId="" readerId={r.id} pageIndex={item} accessible={false} style={{width: '100%', aspectRatio: 0.7}}/>
                 </View>
-                <Text style={[s.pageLabel, {color: current ? c.accent : c.muted, height: labelHeight, fontWeight: current ? '700' : '500'}]} numberOfLines={1}>{item + 1}</Text>
+                <Text style={[s.pageLabel, {color: current ? c.accent : c.muted, height: labelHeight, fontWeight: current ? '700' : '500'}]} numberOfLines={1}>{bookmarked && '★ '}{item + 1}</Text>
               </Pressable>;
             }}/>
         </View> : <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.modalContent}>
@@ -173,6 +195,7 @@ const s = StyleSheet.create({root: {flex: 1}, loading: {position: 'absolute', to
   compactSheet: {maxWidth: 440},
   overview: {maxWidth: 1100, height: '95%'}, modalContent: {padding: 24},
   overviewHeader: {paddingHorizontal: 20, paddingVertical: 14, gap: 16, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth},
+  bookmarkActions: {flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 12, paddingTop: 8, gap: 4},
   thumbnail: {padding: 6, borderWidth: 2, borderRadius: 12}, thumbnailImage: {borderRadius: 6, overflow: 'hidden'},
   pageLabel: {fontSize: 14, height: 28, lineHeight: 28, textAlign: 'center', fontVariant: ['tabular-nums']},
   jumpField: {flexDirection: 'row', alignItems: 'center', borderRadius: 14, borderWidth: 1.5, paddingHorizontal: 16},

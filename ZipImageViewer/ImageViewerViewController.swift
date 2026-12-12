@@ -625,6 +625,10 @@ final class ImageViewerViewController: UIViewController, UIScrollViewDelegate, U
             "detailFailed": detailFailed])
     }
 
+    var canBookmarkCurrentPage: Bool {
+        chromeVisible && !didReportClose && !sortingPages && !scrubbing && displayedIndex == currentIndex
+    }
+
     func performSharedAction(_ action: String, page: Int?, scrubbing requestedScrub: Bool) {
         guard isViewLoaded, !didReportClose else { return }
         switch action {

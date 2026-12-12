@@ -18,10 +18,12 @@ export type CachePreview = {
   token: string; limits: CacheLimits; victims: Array<{id: string; title: string}>;
   changed: boolean; reclaimedBytes?: number;
 };
+type PageOrder = Pick<ReaderPreferences, 'sortCriterion' | 'descending'>;
 export type ArchiveDirection = 'default' | 'ltr' | 'rtl';
 export type ReaderUI = {
   page: number; count: number; displayedPage: number | null; controls: boolean; sorting: boolean;
   failed: boolean; detailFailed: boolean; tool: 'jump' | 'pages' | 'settings' | 'help' | null;
+  bookmarkedPages?: number[];
   directionOverride?: ArchiveDirection;
   sequence?: number; temporary: boolean; noticePending: boolean; notice?: string;
 };
@@ -47,8 +49,9 @@ export type Command =
   | {type: 'submitPassword'; operationId: string; password: string}
   | {type: 'cancelImport'; operationId: string}
   | {type: 'closeReader'}
-  | {type: 'readerAction'; readerId: string; action: ReaderAction; page?: number; scrubbing?: boolean; sequence?: number}
+  | {type: 'readerAction'; readerId: string; action: ReaderAction; order?: PageOrder; page?: number; scrubbing?: boolean; sequence?: number}
   | {type: 'presentationReady'}
+  | {type: 'toggleBookmark'; readerId: string; page: number; order: PageOrder}
   | {type: 'setArchiveDirection'; readerId: string; direction: ArchiveDirection}
   | {type: 'updatePreferences'; preferences: ReaderPreferences}
   | {type: 'setCompression'; enabled: boolean}

@@ -65,6 +65,17 @@ class AppCoordinator private constructor(private val application: Application) {
         val archive = currentArchive ?: return null
         return readerCoverIndex.page(id, archive.pages, preferences, index)
     }
+    val readerSorting: Boolean get() = readerSurface.sortCriterion != preferences.sortCriterion ||
+        readerSurface.descending != preferences.descending
+
+    fun bookmarkedPages(): List<Int> {
+        val record = currentArchive ?: return emptyList()
+        val id = readerSessionId ?: return emptyList()
+        if (readerSorting) return emptyList()
+        return record.bookmarks.mapNotNull { path ->
+            readerCoverIndex.position(id, record.pages, preferences, path).takeIf { it >= 0 }?.plus(1)
+        }.sorted()
+    }
     val readerSeekSequence: Long get() = seekSequence
     private var seekSequence = -1L
     fun attachReaderAdapter(id: String): com.brite.zipimageviewer.reader.SharedReaderAdapter {
@@ -84,16 +95,34 @@ class AppCoordinator private constructor(private val application: Application) {
         readerSurface = com.brite.zipimageviewer.reader.ReaderSurfaceState(count = archive.pages.size)
         readerTool = null; readerNoticePending = archive.isTemporary; readerAdapter = null; seekSequence = -1
     }
+    suspend fun toggleBookmark(id: String, page: Int) {
+        val record = requireNotNull(currentArchive)
+        val state = readerSurface
+        val path = readerCoverPage(id, page - 1)?.originalPath
+        require(!record.isTemporary && readerTool == "pages" && !readerSorting && state.controls && !state.scrubbing &&
+            page == state.page && page == state.displayedPage && path != null &&
+            path == state.rotationPagePath && path == readerPagePath) { "The selected page has changed." }
+        saveReaderEdit(id) { reply -> repository.queueBookmark(record.id, path, reply) }
+    }
     suspend fun setArchiveDirection(id: String, reversed: Boolean?) {
         val record = requireNotNull(currentArchive)
-        require(id == readerSessionId && !record.isTemporary) { "Reading direction cannot be saved for this session." }
+        require(id == readerSessionId && !record.isTemporary && !readerSorting) { "Reading direction cannot be saved for this session." }
+        saveReaderEdit(id) { reply -> repository.queueDirection(record.id, reversed, reply) }
+    }
+
+    private var readerEditPending = false
+
+    private suspend fun saveReaderEdit(id: String, enqueue: ((ArchiveRecord?) -> Unit) -> Unit) {
+        require(!readerEditPending) { "A reader change is still being saved." }
         val written = CompletableDeferred<Boolean>()
-        repository.queueDirection(record.id, reversed) { saved ->
+        enqueue { saved ->
             // The process still owns this session if React disconnects while waiting.
             if (saved != null && id == readerSessionId) currentArchive = saved
+            readerEditPending = false
             written.complete(saved != null)
         }
-        check(written.await()) { "The reading direction could not be saved." }
+        readerEditPending = true
+        check(written.await()) { "The change to this archive could not be saved." }
         require(id == readerSessionId) { "That reader session has already closed." }
     }
     fun readerAction(id: String, action: String, page: Int?, scrubbing: Boolean, sequence: Long?) {

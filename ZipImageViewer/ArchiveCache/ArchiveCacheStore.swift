@@ -204,9 +204,11 @@ final class ArchiveCacheStore: @unchecked Sendable {
             try write(manifest, to: manifestURL)
             let oldCatalog = catalog
             let previous = catalog.records.first { $0.manifest.signature == signature }
-            let record = ArchiveCacheRecord(manifest: manifest, lastOpenedAt: now(), accessSequence: catalog.accessSequence + 1,
+            var record = ArchiveCacheRecord(manifest: manifest, lastOpenedAt: now(), accessSequence: catalog.accessSequence + 1,
                 position: previous?.position ?? ArchiveReadingPosition(), isAvailable: true, isVisible: true,
-                readingDirectionOverride: manifest.isTemporary ? nil : previous?.readingDirectionOverride)
+                readingDirectionOverride: manifest.isTemporary ? nil : previous?.readingDirectionOverride,
+                bookmarks: manifest.isTemporary ? nil : previous?.bookmarks)
+            record.pruneBookmarks()
             try cancellation?()
             try willCommit?()
             try fileManager.moveItem(at: staging, to: entryDirectory(id))
@@ -241,6 +243,22 @@ final class ArchiveCacheStore: @unchecked Sendable {
     }
 
     func setReadingDirection(archiveID: UUID, reversed: Bool?) throws {
+        try editReaderRecord(archiveID) { $0.readingDirectionOverride = reversed }
+    }
+
+    func toggleBookmark(archiveID: UUID, relativePath: String) throws -> Set<String> {
+        try editReaderRecord(archiveID) { record in
+            guard record.manifest.pages.contains(where: { $0.originalRelativePath == relativePath }) else {
+                throw ArchiveCacheError.invalidPath
+            }
+            var bookmarks = record.bookmarks ?? []
+            if !bookmarks.insert(relativePath).inserted { bookmarks.remove(relativePath) }
+            record.bookmarks = bookmarks.isEmpty ? nil : bookmarks
+            return bookmarks
+        }
+    }
+
+    private func editReaderRecord<T>(_ archiveID: UUID, edit: (inout ArchiveCacheRecord) throws -> T) throws -> T {
         try queue.sync {
             try ensureLoaded()
             guard let index = catalog.records.firstIndex(where: { $0.manifest.id == archiveID }),
@@ -248,9 +266,11 @@ final class ArchiveCacheStore: @unchecked Sendable {
                 throw ArchiveCacheError.unavailable
             }
             let previous = catalog
-            catalog.records[index].readingDirectionOverride = reversed
-            do { try persist() }
-            catch { catalog = previous; throw error }
+            do {
+                let result = try edit(&catalog.records[index])
+                try persist()
+                return result
+            } catch { catalog = previous; throw error }
         }
     }
 
@@ -377,7 +397,7 @@ final class ArchiveCacheStore: @unchecked Sendable {
             imageURLs: record.manifest.pages.map { root.appendingPathComponent($0.storedRelativePath) },
             imageRoot: root, position: record.position, isTemporary: record.manifest.isTemporary,
             displayName: record.manifest.displayName, pageMetadata: metadata, previewURLs: previews,
-            readingDirectionOverride: record.readingDirectionOverride) { [self] in
+            readingDirectionOverride: record.readingDirectionOverride, bookmarks: record.bookmarks ?? []) { [self] in
                 queue.async { [self] in
                     leases[id] = max(0, (leases[id] ?? 1) - 1)
                     if leases[id] == 0 {
@@ -406,6 +426,7 @@ final class ArchiveCacheStore: @unchecked Sendable {
             try checkSchema(data)
             // A malformed catalog can be rebuilt from completion manifests.
             catalog = (try? JSONDecoder().decode(ArchiveCacheCatalog.self, from: data)) ?? ArchiveCacheCatalog()
+            for index in catalog.records.indices { catalog.records[index].pruneBookmarks() }
         }
         // Check manifests before cleanup so newer schemas are never destructively downgraded.
         var recovered: [ArchiveCacheManifest] = []

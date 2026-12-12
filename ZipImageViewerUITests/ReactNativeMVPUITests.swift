@@ -325,6 +325,50 @@ final class ReactNativeMVPUITests: XCTestCase {
     }
 
     @MainActor
+    func testBookmarkFollowsImageThroughFolderSortRelaunchAndFilteredJump() throws {
+        let id = UUID().uuidString
+        let app = try launch(fixture: "plain", fileExtension: "zip", id: id)
+        XCTAssertTrue(app.buttons["readerPages"].waitForExistence(timeout: 30))
+        app.buttons["readerPages"].tap()
+        let mark = app.buttons["bookmarkPage"]
+        expectation(for: NSPredicate(format: "enabled == true AND hittable == true"), evaluatedWith: mark)
+        waitForExpectations(timeout: 10)
+        mark.tap()
+        expectation(for: NSPredicate(format: "label == 'Remove bookmark'"), evaluatedWith: mark)
+        waitForExpectations(timeout: 10)
+        app.buttons["readerPagesDone"].tap()
+        app.buttons["readerSettings"].tap()
+        chooseSetting("Sort by: Folder, then filename", in: app)
+        app.buttons["readerSettingsDone"].tap()
+        expectPage(2, in: app)
+        app.swipeLeft()
+        expectPage(3, in: app)
+        app.buttons["readerClose"].tap()
+        XCTAssertTrue(app.staticTexts["100% read"].waitForExistence(timeout: 10))
+        app.terminate()
+        let reopened = try launch(id: id)
+        XCTAssertTrue(reopened.buttons["Resume reading"].waitForExistence(timeout: 30))
+        reopened.buttons["Resume reading"].tap()
+        expectPage(3, in: reopened)
+        reopened.buttons["readerPages"].tap()
+        let filter = reopened.buttons["filterBookmarks"]
+        XCTAssertTrue(filter.waitForExistence(timeout: 10))
+        filter.tap()
+        XCTAssertTrue(reopened.buttons["thumbnail_2"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(reopened.buttons["thumbnail_1"].waitForExistence(timeout: 10))
+        reopened.buttons["thumbnail_1"].tap()
+        expectPage(2, in: reopened)
+        reopened.buttons["readerPages"].tap()
+        XCTAssertTrue(filter.waitForExistence(timeout: 10))
+        filter.tap()
+        let remove = reopened.buttons["bookmarkPage"]
+        expectation(for: NSPredicate(format: "enabled == true AND label == 'Remove bookmark'"), evaluatedWith: remove)
+        waitForExpectations(timeout: 10)
+        remove.tap()
+        XCTAssertTrue(reopened.staticTexts["No bookmarks yet. Bookmark the current page to find it here."].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
     func testArchiveDirectionPersistsAndResetsToTheLibraryDefault() throws {
         let id = UUID().uuidString
         let app = try launch(fixture: "plain", fileExtension: "zip", id: id)

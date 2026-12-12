@@ -112,12 +112,23 @@ class ArchiveRepository(context: Context) {
         if (lastPath != null) updateProgress(id, lastPath)
     })
 
-    fun queueDirection(id: String, reversed: Boolean?, onSaved: (ArchiveRecord?) -> Unit) = enqueue(ReaderCommit {
+    fun queueDirection(id: String, reversed: Boolean?, onSaved: (ArchiveRecord?) -> Unit) =
+        editReaderRecord(id, onSaved) { it.copy(readingDirectionOverride = reversed) }
+
+    fun queueBookmark(id: String, path: String, onSaved: (ArchiveRecord?) -> Unit) =
+        editReaderRecord(id, onSaved) { record ->
+            if (record.pages.none { it.originalPath == path }) throw ImportFailure("The selected page has changed.")
+            val marks = record.bookmarks
+            record.copy(bookmarks = if (path in marks) marks - path else marks + path)
+        }
+
+    private fun editReaderRecord(id: String, onSaved: (ArchiveRecord?) -> Unit,
+                                 edit: (ArchiveRecord) -> ArchiveRecord) = enqueue(ReaderCommit {
         val saved = try {
             mutex.withLock {
                 val record = catalogRecords.firstOrNull { it.id == id && it.available && !it.isTemporary }
                     ?: return@withLock null
-                record.copy(readingDirectionOverride = reversed).also(::replaceLocked)
+                edit(record).also(::replaceLocked)
             }
         } catch (_: Exception) { null }
         withContext(Dispatchers.Main) { onSaved(saved) }
@@ -308,7 +319,9 @@ class ArchiveRepository(context: Context) {
                     record = record.copy(bytes = allocated, isTemporary = allocated > cacheBudget)
                 }
                 writeAtomic(File(images, "manifest.json"), encodeRecord(record).toString())
-                if (!record.isTemporary) record = record.copy(readingDirectionOverride = previous?.readingDirectionOverride)
+                if (!record.isTemporary && previous != null) record = record.copy(
+                    readingDirectionOverride = previous.readingDirectionOverride,
+                    bookmarks = pages.mapNotNullTo(mutableSetOf()) { it.originalPath.takeIf(previous.bookmarks::contains) })
                 val isTemporary = record.isTemporary
                 val destination = archiveDirectory(record)
                 val previousRecords = catalogRecords.filter {
@@ -796,6 +809,7 @@ class ArchiveRepository(context: Context) {
         put("storageDirectory", record.storageDirectory); put("id", record.id); put("title", record.title); put("format", record.format)
         put("sourceIdentity", record.sourceIdentity ?: JSONObject.NULL); put("sourceDigest", record.sourceDigest ?: JSONObject.NULL)
         put("accessSequence", record.accessSequence); put("lastOpened", record.lastOpened); put("currentPagePath", record.currentPagePath ?: JSONObject.NULL)
+        if (record.bookmarks.isNotEmpty()) put("bookmarks", JSONArray(record.bookmarks))
         record.readingDirectionOverride?.let { put("readingDirectionOverride", it) }
         put("visible", record.visible); put("bytes", record.bytes); put("available", record.available); put("temporary", record.isTemporary)
         put("pages", JSONArray().apply {
@@ -823,12 +837,17 @@ class ArchiveRepository(context: Context) {
                 if (page.isNull("previewPath")) null else page.getString("previewPath").also(ArchiveOutputPolicy::validateRelativePath),
                 if (page.isNull("processingPolicy")) null else page.getString("processingPolicy"))
         }
+        val bookmarks = json.optJSONArray("bookmarks")?.let { entries ->
+            val valid = pages.mapTo(hashSetOf()) { it.originalPath }
+            (0 until entries.length()).mapNotNullTo(mutableSetOf()) { (entries.opt(it) as? String)?.takeIf(valid::contains) }
+        } ?: emptySet()
         return ArchiveRecord(id, json.getString("title"), json.getString("format"), pages, json.getLong("lastOpened"),
             if (json.isNull("currentPagePath")) null else json.getString("currentPagePath"), json.getLong("bytes").coerceAtLeast(0),
             json.optBoolean("available", true), json.optBoolean("temporary", false), json.optLong("accessSequence", 0),
             json.optString("storageDirectory", id).also { validateStorageDirectory(id, it) },
             if (json.isNull("sourceIdentity")) null else json.getString("sourceIdentity"),
             if (json.isNull("sourceDigest")) null else json.getString("sourceDigest"), json.optBoolean("visible", true),
+            bookmarks = bookmarks,
             readingDirectionOverride = json.opt("readingDirectionOverride") as? Boolean)
     }
 
