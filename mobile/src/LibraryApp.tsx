@@ -3,16 +3,21 @@ import {ActivityIndicator, BackHandler, FlatList, KeyboardAvoidingView, Modal, P
 import {SafeAreaView} from 'react-native-safe-area-context';
 import {ImportProgress, PasswordPrompt} from './ImportPresentation';
 import NativeArchiveCover from '../specs/NativeArchiveCover';
-import {Action, Actions, Badge, Card, Detail, DialogHeader, Gesture, Label, formatBytes, styles as controls, usePalette} from './controls';
+import {Action, Actions, Badge, Card, Choices, Detail, DialogHeader, Gesture, Label, Toggle, formatBytes, styles as controls, usePalette} from './controls';
 import {ArchiveCard, openedDate, readingPosition} from './ArchiveCard';
 import {Settings} from './Settings';
+import type {Archive} from './protocol';
 import {useNativeLibrary} from './useNativeLibrary';
 
-type LocalModal = {type: 'details'; id: string} | {type: 'remove'; id: string} | {type: 'clear'} | {type: 'help'} | null;
+type LibraryOrder = 'recent' | 'title' | 'size';
+type LocalModal = {type: 'details'; id: string} | {type: 'remove'; id: string} | {type: 'clear'} | {type: 'help'} | {type: 'filters'} | null;
 export function LibraryApp() {
   const {snapshot, error, pending, dispatch, retry, dismissError} = useNativeLibrary();
   const [settings, setSettings] = useState(false);
   const [search, setSearch] = useState('');
+  const [order, setOrder] = useState<LibraryOrder>('recent');
+  const [offline, setOffline] = useState(false);
+  const clearFilters = () => {setSearch(''); setOffline(false);};
   const [local, setLocal] = useState<LocalModal>(null);
   const c = usePalette();
   const {width, fontScale} = useWindowDimensions();
@@ -44,7 +49,7 @@ export function LibraryApp() {
   });
   const selected = local && 'id' in local ? snapshot?.archives.find(a => a.id === local.id) : undefined;
   const query = searchKey(search.trim());
-  const filtered = snapshot?.archives.filter(a => searchKey(a.title).includes(query)) ?? [];
+  const filtered = visibleArchives(snapshot?.archives ?? [], query, offline, order);
   const mutate = async (type: 'removeArchive' | 'clearArchives') => {
     const success = type === 'removeArchive' && local && 'id' in local ? await dispatch({type, id: local.id}) : await dispatch({type: 'clearArchives'});
     if (success) {setLocal(null);}
@@ -79,6 +84,12 @@ export function LibraryApp() {
       <Label variant="caption" muted>Reading positions are kept when limits remove a cached copy. Open archives stay protected; if they keep storage above the new limits, older copies may be removed after closing. Original source archives stay unchanged.</Label>
       <Actions><Action title="Apply reviewed limits" kind="primary" disabled={pending} onPress={() => {void dispatch({type: 'applyCachePreview', token: preview.token});}}/>
         <Action title="Cancel" kind="plain" disabled={pending} onPress={closeModal}/></Actions></>;
+  } else if (modalType === 'filters') {
+    modal = <><DialogHeader title="Sort and filter"/>
+      <Choices<LibraryOrder> title="Sort archives" value={order} onChange={setOrder}
+        options={[{value: 'recent', title: 'Recently opened'}, {value: 'title', title: 'Title'}, {value: 'size', title: 'Largest first'}]}/>
+      <Toggle title="Available offline only" value={offline} onChange={setOffline} disabled={false}/>
+      <Action title="Done" testID="libraryFiltersDone" kind="primary" onPress={closeModal}/></>;
   } else if (modalType === 'details') {
     modal = selected ? <>
       <View style={s.detailsHeader}>
@@ -145,7 +156,11 @@ export function LibraryApp() {
           </View>}
           {snapshot.reader && <Card style={{borderColor: c.accent}}><Label variant="overline">Now reading</Label><Label heading numberOfLines={2}>{snapshot.reader.title}</Label>
             <Action title="Return to library" onPress={() => {void dispatch({type: 'closeReader'});}} disabled={pending}/></Card>}
-          {snapshot.archives.length > 0 && <Label variant="overline" style={s.listTitle}>{query ? `${filtered.length} of ${snapshot.archives.length}` : 'Your archives'}</Label>}
+          {snapshot.archives.length > 0 && <View style={s.listTitle}>
+            <Label variant="overline">{query || offline ? `${filtered.length} of ${snapshot.archives.length}` : 'Your archives'}</Label>
+            <Action title={offline ? 'Offline only · Filters' : 'Sort and filter'} testID="libraryFilters" compact
+              onPress={() => setLocal({type: 'filters'})}/>
+          </View>}
         </View>}
         ListEmptyComponent={<View style={s.empty}>
           <View style={s.emptyArt} accessible={false}>
@@ -156,8 +171,8 @@ export function LibraryApp() {
             </View>
           </View>
           <Label heading style={s.emptyText}>{snapshot.archives.length ? 'No matching archives' : 'No archives yet'}</Label>
-          <Label muted style={s.emptyText}>{snapshot.archives.length ? 'Try another title or clear your search.' : 'Open a ZIP, CBZ or 7z archive from your files to start reading. Your library and reading progress stay on this device.'}</Label>
-          <View style={s.centerActions}>{snapshot.archives.length ? <Action title="Clear search" onPress={() => setSearch('')}/> : <Action title="Open archive" testID="openEmptyArchive" kind="primary" disabled={busy} onPress={() => {void dispatch({type: 'pickArchive'});}}/>}</View>
+          <Label muted style={s.emptyText}>{snapshot.archives.length ? 'Try another title or clear your filters.' : 'Open a ZIP, CBZ or 7z archive from your files to start reading. Your library and reading progress stay on this device.'}</Label>
+          <View style={s.centerActions}>{snapshot.archives.length ? <Action title="Clear filters" testID="clearLibraryFilters" onPress={clearFilters}/> : <Action title="Open archive" testID="openEmptyArchive" kind="primary" disabled={busy} onPress={() => {void dispatch({type: 'pickArchive'});}}/>}</View>
         </View>}
         renderItem={({item}) => <View style={[columns > 1 && s.archive, {width: `${100 / columns}%`}]}><ArchiveCard archive={item} disabled={busy} details={() => setLocal({type: 'details', id: item.id})}
           open={() => {void dispatch(item.available ? {type: 'openArchive', id: item.id} : {type: 'pickArchive'});}}/></View>}/>}
@@ -170,6 +185,20 @@ export function LibraryApp() {
       </KeyboardAvoidingView></SafeAreaView>
     </Modal>
   </SafeAreaView>;
+}
+
+const titles = new Intl.Collator(undefined, {numeric: true, sensitivity: 'base'});
+function visibleArchives(archives: Archive[], query: string, offline: boolean, order: LibraryOrder) {
+  const rows = archives.filter(a => (!offline || a.available) && (!query || searchKey(a.title).includes(query)));
+  // Native access order breaks ties between opens with identical timestamps.
+  if (order === 'recent') {return rows;}
+  return rows.sort((a, b) => {
+    if (order === 'size') {
+      const diff = Number(b.available) - Number(a.available) || b.retainedBytes - a.retainedBytes;
+      if (diff) {return diff;}
+    }
+    return titles.compare(a.title, b.title) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  });
 }
 
 // UIKit's localized search ignores case and diacritics; Android keeps its existing case-only search.
@@ -192,7 +221,7 @@ const s = StyleSheet.create({
   searchIcon: {width: 14, height: 14, borderRadius: 7, borderWidth: 2, marginRight: 4},
   searchHandle: {position: 'absolute', width: 6, height: 2, borderRadius: 1, right: -5, bottom: -3, transform: [{rotate: '45deg'}]},
   input: {flex: 1, fontSize: 16, minHeight: 48, paddingHorizontal: 10, paddingVertical: 10},
-  listTitle: {marginTop: 8, paddingHorizontal: 4},
+  listTitle: {flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8},
   empty: {alignItems: 'center', gap: 10, paddingVertical: 40, paddingHorizontal: 16},
   emptyText: {textAlign: 'center', maxWidth: 420},
   emptyArt: {width: 120, height: 120, marginBottom: 12},
