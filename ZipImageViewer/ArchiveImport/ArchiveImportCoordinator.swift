@@ -5,7 +5,8 @@ import Foundation
 @MainActor
 final class ArchiveImportCoordinator {
     enum State {
-        case idle, copying, opening, extracting(Double?), compressing(Double?), preparingPreviews(Double?), finalizing
+        case idle, preparingSource, copying(Double?), opening, extracting(Double?)
+        case compressing(Double?), preparingPreviews(Double?), finalizing, committing
         case awaitingPassword(ArchiveImportError)
         case cancelling
         case completed([URL])
@@ -16,8 +17,9 @@ final class ArchiveImportCoordinator {
         var start: (URL) -> Bool = { $0.startAccessingSecurityScopedResource() }
         var stop: (URL) -> Void = { $0.stopAccessingSecurityScopedResource() }
         // Invoked within the coordinator's single coordinated read transaction.
-        var copy: (URL, URL) throws -> Void = { source, destination in
-            try FileManager.default.copyItem(at: source, to: destination)
+        var copy: (URL, URL, ArchiveSourceCopier, ArchiveCancellationToken, (Double) -> Void) throws -> Void = {
+            source, destination, copier, token, progress in
+            try copier.copy(source, to: destination, cancellation: token, progress: progress)
         }
     }
 
@@ -96,9 +98,9 @@ final class ArchiveImportCoordinator {
         let current = Operation(root: rootDirectory, source: source,
                                 compressExtractedImages: compressExtractedImages ?? cacheStore.preferences.compressExtractedImages)
         operation = current
-        setState(.copying)
         let task = Task { await self.copyAndExtract(source: source, operation: current) }
         operationTask = task
+        setState(.preparingSource)
         await waitForOperation(task, operation: current)
     }
 
@@ -107,9 +109,9 @@ final class ArchiveImportCoordinator {
         guard let current = operation, !current.cancelled,
               case .awaitingPassword = state else { return }
         // Change state before yielding so a second submission cannot start another decoder.
-        setState(.opening)
         let task = Task { await self.extract(operation: current, password: password) }
         operationTask = task
+        setState(.opening)
         await waitForOperation(task, operation: current)
     }
 
@@ -127,23 +129,32 @@ final class ArchiveImportCoordinator {
         }
     }
 
-    /// Abort may be requested from the main actor, but files stay alive until native work returns.
-    func cancel() async {
-        guard let current = operation else { return }
-        if !current.cancelled {
-            current.cancelled = true
-            current.attemptID = nil
-            current.cancellation.cancel()
-            setState(.cancelling)
-        }
+    /// Stop accepting commands immediately. All callers wait for the same
+    /// cleanup, which cannot remove files until native work returns.
+    @discardableResult
+    func requestCancellation() -> Task<Void, Never>? {
+        guard let current = operation else { return nil }
+        guard !current.cancelled else { return operationTask }
+        current.cancellation.cancel()
+        guard current.cancellation.isCancelled else { return operationTask } // Already committing.
+        current.cancelled = true
+        current.attemptID = nil
         let runningTask = operationTask
-        await runningTask?.value
-        guard operation === current else { return }
-        await remove(current.directory)
-        guard operation === current else { return }
-        operation = nil
-        operationTask = nil
-        setState(.idle)
+        let cleanup = Task {
+            await runningTask?.value
+            guard operation === current else { return }
+            await remove(current.directory)
+            operation = nil
+            operationTask = nil
+            setState(.idle)
+        }
+        operationTask = cleanup
+        setState(.cancelling)
+        return cleanup
+    }
+
+    func cancel() async {
+        await requestCancellation()?.value
     }
 
     func clearCache() async throws {
@@ -160,6 +171,15 @@ final class ArchiveImportCoordinator {
     }
 
     private func copyAndExtract(source: URL, operation current: Operation) async {
+        guard isCurrent(current) else { return }
+        let copyID = UUID()
+        current.attemptID = copyID
+        let report: (Double?) -> Void = { [weak self] fraction in
+            Task { @MainActor in
+                guard let self, self.isCurrent(current), current.attemptID == copyID else { return }
+                self.setState(.copying(fraction))
+            }
+        }
         let store = cacheStore
         let access = sourceAccess
         let prepareWorkspace = usesProductionWorkspace
@@ -172,14 +192,17 @@ final class ArchiveImportCoordinator {
             var prepared: Result<CopyResult, Error>?
             NSFileCoordinator().coordinate(readingItemAt: source, options: [], error: &coordinationError) { readableURL in
                 prepared = Result {
+                    let size = try ArchiveSourceCopier.freshSize(of: readableURL)
                     let signature = try ArchiveIdentity.signature(for: readableURL, identityURL: source,
                                                                  cancellation: current.cancellation.checkCancellation)
                     if let session = try store.acquire(signature: signature) {
                         return .cached(session)
                     }
                     try FileManager.default.createDirectory(at: current.directory, withIntermediateDirectories: true)
-                    try ArchiveImportWorkspace.checkCopySpace(for: readableURL, in: current.directory)
-                    try access.copy(readableURL, current.archive)
+                    // 7z limits apply to extracted pages, not the compressed source.
+                    let copier = ArchiveSourceCopier(maximumBytes: nil, expectedSize: size)
+                    report(copier.expectedSize == nil ? nil : 0)
+                    try access.copy(readableURL, current.archive, copier, current.cancellation) { report($0) }
                     try current.cancellation.checkCancellation()
                     return .copied(signature)
                 }
@@ -188,6 +211,7 @@ final class ArchiveImportCoordinator {
             guard let prepared else { throw ArchiveImportError.storageFailure }
             return try prepared.get()
         }
+        current.attemptID = nil
         guard isCurrent(current) else { return }
         switch result {
         case .success(.cached(let session)):
@@ -210,7 +234,7 @@ final class ArchiveImportCoordinator {
         let output = current.directory.appendingPathComponent(attemptID.uuidString, isDirectory: true)
         let decoder = extractor
         setState(.opening)
-        let result: Result<[URL], Error> = await onWorker {
+        let result: Result<[URL], Error> = await onWorker { [weak self] in
             try current.cancellation.checkCancellation()
             try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
             let images = try decoder.extract(
@@ -223,11 +247,9 @@ final class ArchiveImportCoordinator {
                 }
             }
             try current.cancellation.checkCancellation()
-            guard !images.isEmpty else { throw ArchiveImportError.noSupportedImages }
-            guard images.allSatisfy({ Self.isRegularFile($0) && Self.isInside($0, directory: output) }) else {
-                throw ArchiveImportError.unsafeOutput("The extracted images are outside the output directory or are not regular files.")
-            }
-            return images
+            let validated = try ArchiveOutputPolicy.validatedImages(images, in: output, cancellation: current.cancellation)
+            guard !validated.isEmpty else { throw ArchiveImportError.noSupportedImages }
+            return validated
         }
         current.attemptID = nil
         guard isCurrent(current) else { return }
@@ -237,7 +259,7 @@ final class ArchiveImportCoordinator {
             current.attemptID = preparationID
             setState(current.compressExtractedImages ? .compressing(0) : .preparingPreviews(0))
             let processor = imageProcessor
-            let preparation: Result<[ArchivePreparedPage], Error> = await onWorker {
+            let preparation: Result<[ArchivePreparedPage], Error> = await onWorker { [weak self] in
                 try processor.prepare(images: images, imageRoot: output,
                                       compress: current.compressExtractedImages,
                                       cancellation: current.cancellation.checkCancellation) { [weak self] fraction in
@@ -269,7 +291,13 @@ final class ArchiveImportCoordinator {
                                          displayName: current.source.lastPathComponent,
                                          sourceIdentity: current.source.standardizedFileURL.path,
                                          signature: signature, format: current.source.pathExtension.lowercased(),
-                                         cancellation: current.cancellation.checkCancellation)
+                                         willCommit: {
+                                             try current.cancellation.beginCommit()
+                                             Task { @MainActor in
+                                                 guard self.operation === current else { return }
+                                                 self.setState(.committing)
+                                             }
+                                         }, cancellation: current.cancellation.checkCancellation)
             }
             guard operation === current else {
                 if case .success(let session) = publication { session.release() }
@@ -280,11 +308,11 @@ final class ArchiveImportCoordinator {
                 // Durable publication is the cancellation cutoff. It may already
                 // have replaced an older snapshot, so a later cancellation cannot
                 // turn the committed import into an apparent failure or idle state.
+                await remove(current.directory)
                 preparedSession = session
                 operation = nil
                 operationTask = nil
                 setState(.completed(session.imageURLs))
-                await remove(current.directory)
             case .failure(let error):
                 guard isCurrent(current) else { return }
                 await fail(error, operation: current)
@@ -321,7 +349,7 @@ final class ArchiveImportCoordinator {
 
     private func publish(_ progress: ArchiveImportProgress) {
         switch progress.stage {
-        case .copying: setState(.copying)
+        case .copying: setState(.copying(progress.fractionCompleted))
         case .opening: setState(.opening)
         case .extracting: setState(.extracting(progress.fractionCompleted))
         case .finalizing: setState(.finalizing)
@@ -333,15 +361,6 @@ final class ArchiveImportCoordinator {
         case .passwordRequired, .openFailed, .passwordOrDamagedArchive: return true
         default: return false
         }
-    }
-
-    private nonisolated static func isRegularFile(_ url: URL) -> Bool {
-        guard let values = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
-        return values.isRegularFile == true && values.isSymbolicLink != true
-    }
-
-    private nonisolated static func isInside(_ url: URL, directory: URL) -> Bool {
-        url.resolvingSymlinksInPath().path.hasPrefix(directory.resolvingSymlinksInPath().path + "/")
     }
 
     private func remove(_ url: URL) async {

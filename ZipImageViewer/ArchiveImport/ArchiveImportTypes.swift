@@ -71,24 +71,34 @@ enum ArchiveImportError: Error, LocalizedError, Equatable {
 /// The handler is invoked outside the lock, and retains its decoder until abort returns.
 final class ArchiveCancellationToken: @unchecked Sendable {
     private let lock = NSLock()
-    private var cancelled = false
+    private enum State { case active, cancelled, committing }
+    private var state = State.active
     private var handler: (() -> Void)?
     private var handlerID: UUID?
 
     var isCancelled: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return cancelled
+        return state == .cancelled
     }
 
     func checkCancellation() throws {
         if isCancelled { throw ArchiveImportError.cancelled }
     }
 
+    /// Serialize the final cancellation check with the decision to publish.
+    /// Once the rename starts, only the store can report success or rollback.
+    func beginCommit() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard state != .cancelled else { throw ArchiveImportError.cancelled }
+        state = .committing
+    }
+
     func cancel() {
         lock.lock()
-        guard !cancelled else { lock.unlock(); return }
-        cancelled = true
+        guard state == .active else { lock.unlock(); return }
+        state = .cancelled
         let callback = handler
         lock.unlock()
         callback?()
@@ -100,7 +110,7 @@ final class ArchiveCancellationToken: @unchecked Sendable {
         lock.lock()
         handlerID = id
         handler = callback
-        let shouldCancel = cancelled
+        let shouldCancel = state == .cancelled
         lock.unlock()
         if shouldCancel { callback() }
         return id

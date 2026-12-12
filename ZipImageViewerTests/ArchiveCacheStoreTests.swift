@@ -551,12 +551,61 @@ final class ArchiveCacheStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.publish(preparedPages: [
             ArchivePreparedPage(originalRelativePath: "1.png", storedRelativePath: ".prepared/a.jxl", previewRelativePath: ".prepared/preview.jpg")
         ], imageRoot: input, displayName: "cancel", sourceIdentity: "cancel", signature: "cancel", format: "zip",
+            willCommit: { XCTFail("Cancellation during staging must precede the commit phase") },
             cancellation: {
                 checks += 1
                 if checks == 3 { throw CocoaError(.userCancelled) }
             }))
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("cache/staging").path).isEmpty)
         XCTAssertTrue(try store.list().isEmpty)
+    }
+
+    func testFinalCancellationCheckPrecedesReplacementAndLateCancelCannotUndoIt() throws {
+        let previous = try publish("original")
+        previous.release()
+        let input = try preparedInput()
+        let pages = [ArchivePreparedPage(originalRelativePath: "1.png", storedRelativePath: ".prepared/a.jxl")]
+        let cancelled = ArchiveCancellationToken()
+        XCTAssertThrowsError(try store.publish(preparedPages: pages, imageRoot: input, displayName: "replacement",
+            sourceIdentity: "source-original", signature: "new", format: "zip", willCommit: {
+                cancelled.cancel()
+                try cancelled.beginCommit()
+            }, cancellation: cancelled.checkCancellation)) {
+            XCTAssertEqual($0 as? ArchiveImportError, .cancelled)
+        }
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("cache/staging").path).isEmpty)
+        XCTAssertEqual(try newStore().list().map(\.id), [previous.archiveID])
+        let token = ArchiveCancellationToken()
+        let opened = try store.publish(preparedPages: pages, imageRoot: input, displayName: "replacement",
+            sourceIdentity: "source-original", signature: "new", format: "zip", willCommit: {
+                try token.beginCommit()
+                token.cancel()
+            }, cancellation: token.checkCancellation)
+        defer { opened.release() }
+        XCTAssertFalse(token.isCancelled)
+        XCTAssertEqual(try newStore().list().map(\.id), [opened.archiveID])
+    }
+
+    func testMoveFailureAfterCommitStartsPreservesOriginalAndReportsStorageError() throws {
+        let manager = FailingDeletionFileManager()
+        store = ArchiveCacheStore(cacheDirectory: root.appendingPathComponent("cache"),
+            supportDirectory: root.appendingPathComponent("support"), defaults: defaults, fileManager: manager)
+        let previous = try publish("original")
+        previous.release()
+        manager.failCommit = true
+        let token = ArchiveCancellationToken()
+        let input = try preparedInput()
+        let page = ArchivePreparedPage(originalRelativePath: "1.png", storedRelativePath: ".prepared/a.jxl")
+        XCTAssertThrowsError(try store.publish(preparedPages: [page], imageRoot: input, displayName: "replacement",
+            sourceIdentity: "source-original", signature: "new", format: "zip", willCommit: {
+                try token.beginCommit()
+                token.cancel()
+            }, cancellation: token.checkCancellation)) {
+            XCTAssertEqual(($0 as? CocoaError)?.code, .fileWriteOutOfSpace)
+        }
+        XCTAssertFalse(token.isCancelled)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("cache/staging").path).isEmpty)
+        XCTAssertEqual(try newStore().list().map(\.id), [previous.archiveID])
     }
 
     func testMetadataMissingDatesDoNotUseGeneratedFileDates() throws {
@@ -610,10 +659,14 @@ final class ArchiveCacheStoreTests: XCTestCase {
 private final class FailingDeletionFileManager: FileManager, @unchecked Sendable {
     var failDeletion = false
     var failCopies = false
+    var failCommit = false
     var failRetirementMoves = false
     var archiveDirectoryOrder: [String]?
 
     override func moveItem(at srcURL: URL, to dstURL: URL) throws {
+        if failCommit && dstURL.deletingLastPathComponent().lastPathComponent == "archives" {
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
         if failRetirementMoves && dstURL.deletingLastPathComponent().lastPathComponent == "pending-deletion" {
             throw CocoaError(.fileWriteNoPermission)
         }

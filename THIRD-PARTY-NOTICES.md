@@ -17,9 +17,8 @@ below keep their upstream terms and attribution.
   Brotli 1.2.1, and the pinned Highway and skcms sources. Its
   [license files](Vendor/JPEGXL/Licenses/), combined app notice and binary
   checksums describe this rebuilt framework.
-- [SSZipArchive 2.6.0](https://github.com/ZipArchive/ZipArchive/tree/df35718ea19a94e015b91dc4881dee028ce4cdba),
-  its included minizip, and [ZIPFoundation 0.9.20](https://github.com/weichsel/ZIPFoundation/tree/22787ffb59de99e5dc1fbfe80b19c97a904ad48d)
-  are fetched by SwiftPM. The iOS app resources include their MIT and zlib notices.
+- SwiftPM fetches [SSZipArchive 2.6.0](https://github.com/ZipArchive/ZipArchive/tree/df35718ea19a94e015b91dc4881dee028ce4cdba)
+  and its bundled minizip. The iOS app resources include their MIT and zlib notices.
 - React, React Native and react-native-safe-area-context retain their MIT
   notices in [iOS resources](ZipImageViewer/Resources/) and
   [Android assets](android/app/src/main/assets/). The dependency lock files pin

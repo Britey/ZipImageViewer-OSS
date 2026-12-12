@@ -137,6 +137,7 @@ final class ArchiveCacheStore: @unchecked Sendable {
     /// Publishes prepared render files and optional previews while preserving archive page identity.
     func publish(preparedPages: [ArchivePreparedPage], imageRoot: URL, displayName: String,
                  sourceIdentity: String, signature: String, format: String,
+                 willCommit: (() throws -> Void)? = nil,
                  cancellation: (() throws -> Void)? = nil) throws -> ArchiveReaderSession {
         try queue.sync {
             try ensureLoaded()
@@ -203,12 +204,13 @@ final class ArchiveCacheStore: @unchecked Sendable {
             try write(manifest, to: manifestURL)
             let oldCatalog = catalog
             let previous = catalog.records.first { $0.manifest.signature == signature }
-            catalog.accessSequence += 1
-            let record = ArchiveCacheRecord(manifest: manifest, lastOpenedAt: now(), accessSequence: catalog.accessSequence,
+            let record = ArchiveCacheRecord(manifest: manifest, lastOpenedAt: now(), accessSequence: catalog.accessSequence + 1,
                 position: previous?.position ?? ArchiveReadingPosition(), isAvailable: true, isVisible: true)
             try cancellation?()
+            try willCommit?()
             try fileManager.moveItem(at: staging, to: entryDirectory(id))
             committed = true
+            catalog.accessSequence = record.accessSequence
             catalog.records.append(record)
             do { try persist() }
             catch {

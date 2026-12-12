@@ -123,8 +123,8 @@ final class ArchiveService {
         var result: Result<Preparation, Error>?
         NSFileCoordinator().coordinate(readingItemAt: sourceURL, options: [], error: &coordinationError) { readableURL in
             result = Result {
-                let sourceSize = try readableURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
-                guard let sourceSize, sourceSize >= 0, UInt64(sourceSize) <= ArchiveExtractionLimits.default.maximumTotalBytes else {
+                guard let sourceSize = try ArchiveSourceCopier.freshSize(of: readableURL),
+                      sourceSize <= ArchiveExtractionLimits.default.maximumTotalBytes else {
                     throw ArchiveImportError.resourceLimit("The archive exceeds the source size limit.")
                 }
                 let signature = try ArchiveIdentity.signature(for: readableURL, identityURL: sourceURL, cancellation: cancellation.checkCancellation)
@@ -139,9 +139,13 @@ final class ArchiveService {
                 do {
                     try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
                     let destination = directory.appendingPathComponent("SelectedArchive.\(sourceURL.pathExtension)")
-                    try ArchiveImportWorkspace.checkCopySpace(for: readableURL, in: directory)
                     onStage?(ImportPresentationState(stage: .copying, filename: sourceURL.lastPathComponent, canCancel: canCancel))
-                    try Self.copySource(readableURL, to: destination, cancellation: cancellation)
+                    let copier = ArchiveSourceCopier(maximumBytes: ArchiveExtractionLimits.default.maximumTotalBytes,
+                                                      expectedSize: sourceSize)
+                    try copier.copy(readableURL, to: destination, cancellation: cancellation) { fraction in
+                        onStage?(ImportPresentationState(stage: .copying, filename: sourceURL.lastPathComponent,
+                                                         progress: fraction, canCancel: canCancel))
+                    }
                     if type == .zip {
                         _ = try ZipMetadataAdmission.check(destination, limits: .default, cancellation: cancellation)
                     }
@@ -177,10 +181,11 @@ final class ArchiveService {
         do {
             try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
             onStage?(ImportPresentationState(stage: .extracting, filename: request.displayName, canCancel: canCancel))
+            let extracted: [URL]
             switch request.type {
             case .zip:
                 do {
-                    _ = try zipExtractor.extract(archiveURL: request.url, destinationURL: destination,
+                    extracted = try zipExtractor.extract(archiveURL: request.url, destinationURL: destination,
                         password: password, cancellation: cancellation) { value in
                         onStage?(ImportPresentationState(stage: .extracting, filename: request.displayName,
                                                         progress: value.fractionCompleted, canCancel: canCancel))
@@ -193,9 +198,8 @@ final class ArchiveService {
                     throw ImportError.zipExtractionFailed(ArchiveImportError.passwordOrDamagedArchive)
                 }
             case .sevenZip:
-                _ = try SevenZipExtractor().extract(archiveURL: request.url, destinationURL: destination,
-                                                   password: password, cancellation: cancellation,
-                                                   progress: { progress in
+                extracted = try SevenZipExtractor().extract(archiveURL: request.url, destinationURL: destination,
+                                                            password: password, cancellation: cancellation) { progress in
                     let stage: ImportPresentationState.Stage
                     switch progress.stage {
                     case .copying: stage = .copying
@@ -204,12 +208,12 @@ final class ArchiveService {
                     case .finalizing: stage = .preparingPages
                     }
                     onStage?(ImportPresentationState(stage: stage, filename: request.displayName,
-                                                    progress: progress.fractionCompleted))
-                })
+                                                    progress: progress.fractionCompleted, canCancel: canCancel))
+                }
             }
 
             onStage?(ImportPresentationState(stage: .preparingPages, filename: request.displayName, canCancel: canCancel))
-            let images = try collectImageFiles(in: destination)
+            let images = try ArchiveOutputPolicy.validatedImages(extracted, in: destination, cancellation: cancellation)
             guard !images.isEmpty else { throw ImportError.noImages }
             let processingStage: ImportPresentationState.Stage = request.compressExtractedImages ? .compressing : .preparingPreviews
             onStage?(ImportPresentationState(stage: processingStage, filename: request.displayName, progress: 0, canCancel: canCancel))
@@ -226,7 +230,10 @@ final class ArchiveService {
                                                 sourceIdentity: request.sourceIdentity,
                                                 signature: request.signature,
                                                 format: request.url.pathExtension.lowercased(),
-                                                cancellation: cancellation.checkCancellation)
+                                                willCommit: {
+                                                    try cancellation.beginCommit()
+                                                    onStage?(ImportPresentationState(stage: .committing, filename: request.displayName))
+                                                }, cancellation: cancellation.checkCancellation)
             preparedSession?.release()
             preparedSession = session
             try? discard(request)
@@ -242,36 +249,6 @@ final class ArchiveService {
             onStage?(ImportPresentationState(stage: .failed, filename: request.displayName))
             throw error
         }
-    }
-
-    private static func copySource(_ source: URL, to destination: URL,
-                                   cancellation: ArchiveCancellationToken) throws {
-        let input = try FileHandle(forReadingFrom: source)
-        defer { try? input.close() }
-        guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
-            throw ArchiveImportError.storageFailure
-        }
-        let output = try FileHandle(forWritingTo: destination)
-        defer { try? output.close() }
-        var total: UInt64 = 0
-        let limits = ArchiveExtractionLimits.default
-        while true {
-            try cancellation.checkCancellation()
-            let data = try input.read(upToCount: 1_048_576) ?? Data()
-            if data.isEmpty { break }
-            guard UInt64(data.count) <= limits.maximumTotalBytes - total else {
-                throw ArchiveImportError.resourceLimit("The archive exceeds the source size limit.")
-            }
-            let attributes = try FileManager.default.attributesOfFileSystem(forPath: destination.deletingLastPathComponent().path)
-            guard let free = attributes[.systemFreeSize] as? NSNumber,
-                  free.uint64Value >= limits.minimumFreeDiskBytes + UInt64(data.count) else {
-                throw ArchiveImportError.storageFailure
-            }
-            try output.write(contentsOf: data)
-            total += UInt64(data.count)
-        }
-        try output.synchronize()
-        try cancellation.checkCancellation()
     }
 
     /// Abandon only this import, preserving all previously completed caches.
@@ -340,14 +317,4 @@ enum ArchiveImportWorkspace {
     }()
 
     static func prepare() { _ = cleanup }
-
-    /// A copy preflight is only a lower bound; extraction still handles write failures.
-    static func checkCopySpace(for source: URL, in directory: URL) throws {
-        let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        let attributes = try FileManager.default.attributesOfFileSystem(forPath: directory.path)
-        if let available = (attributes[.systemFreeSize] as? NSNumber)?.uint64Value,
-           UInt64(max(0, size)) > available {
-            throw CocoaError(.fileWriteOutOfSpace)
-        }
-    }
 }

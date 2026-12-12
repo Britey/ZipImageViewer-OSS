@@ -11,7 +11,6 @@
 		459DC89084C7F97884999240 /* libPods-ZipImageViewer.a in Frameworks */ = {isa = PBXBuildFile; fileRef = D733E90147692F6BC72C422C /* libPods-ZipImageViewer.a */; };
 		A50756520BA7A24329BBC03C /* libPods-ZipImageViewer-ZipImageViewerTests.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 993D0E6D8AFEB5D93E31BF47 /* libPods-ZipImageViewer-ZipImageViewerTests.a */; };
 		F2958A862CE0ADF0000CB3F9 /* ZipArchive in Frameworks */ = {isa = PBXBuildFile; productRef = F2958A852CE0ADF0000CB3F9 /* ZipArchive */; };
-		F2958A8D2CE0E484000CB3F9 /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = F2958A8C2CE0E484000CB3F9 /* ZIPFoundation */; };
 		F2C07A012D000002000CB3F9 /* PLzmaSDK in Frameworks */ = {isa = PBXBuildFile; productRef = F2C07A022D000002000CB3F9 /* PLzmaSDK */; };
 		F2C07A042D000002000CB3F9 /* Archive fixtures in Resources */ = {isa = PBXBuildFile; fileRef = F2C07A052D000002000CB3F9 /* Archive fixtures */; };
 		F2C07A112D000002000CB3F9 /* JPEGXLBridge in Frameworks */ = {isa = PBXBuildFile; productRef = F2C07A122D000002000CB3F9 /* JPEGXLBridge */; };
@@ -90,7 +89,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				F2958A862CE0ADF0000CB3F9 /* ZipArchive in Frameworks */,
-				F2958A8D2CE0E484000CB3F9 /* ZIPFoundation in Frameworks */,
 				F2C07A012D000002000CB3F9 /* PLzmaSDK in Frameworks */,
 				F2C07A112D000002000CB3F9 /* JPEGXLBridge in Frameworks */,
 				459DC89084C7F97884999240 /* libPods-ZipImageViewer.a in Frameworks */,
@@ -185,7 +183,6 @@
 			name = ZipImageViewer;
 			packageProductDependencies = (
 				F2958A852CE0ADF0000CB3F9 /* ZipArchive */,
-				F2958A8C2CE0E484000CB3F9 /* ZIPFoundation */,
 				F2C07A022D000002000CB3F9 /* PLzmaSDK */,
 				F2C07A122D000002000CB3F9 /* JPEGXLBridge */,
 			);
@@ -272,7 +269,6 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				F2958A842CE0ADF0000CB3F9 /* XCRemoteSwiftPackageReference "ZipArchive" */,
-				F2958A8B2CE0E3CD000CB3F9 /* XCRemoteSwiftPackageReference "ZIPFoundation" */,
 				F2C07A032D000002000CB3F9 /* XCLocalSwiftPackageReference "PLzmaSDK" */,
 				F2C07A132D000002000CB3F9 /* XCLocalSwiftPackageReference "JPEGXL" */,
 			);
@@ -816,14 +812,6 @@
 				minimumVersion = 2.6.0;
 			};
 		};
-		F2958A8B2CE0E3CD000CB3F9 /* XCRemoteSwiftPackageReference "ZIPFoundation" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/weichsel/ZIPFoundation";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 0.9.19;
-			};
-		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -831,11 +819,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = F2958A842CE0ADF0000CB3F9 /* XCRemoteSwiftPackageReference "ZipArchive" */;
 			productName = ZipArchive;
-		};
-		F2958A8C2CE0E484000CB3F9 /* ZIPFoundation */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = F2958A8B2CE0E3CD000CB3F9 /* XCRemoteSwiftPackageReference "ZIPFoundation" */;
-			productName = ZIPFoundation;
 		};
 		F2C07A022D000002000CB3F9 /* PLzmaSDK */ = {
 			isa = XCSwiftPackageProductDependency;

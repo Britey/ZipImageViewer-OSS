@@ -26,6 +26,8 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
     private let worker = DispatchQueue(label: "ZipImageViewer.react-services", qos: .userInitiated)
     private let zip: ArchiveService
     private let sevenZip: ArchiveImportCoordinator
+    typealias StageDelivery = (@escaping @MainActor () -> Void) -> Void
+    private let deliverZIPStage: StageDelivery
     private let inboxDirectory: URL
     private weak var presenter: UIViewController?
     private weak var reader: ImageViewerViewController?
@@ -48,10 +50,14 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
     private var archives: [CachedArchiveSummary] = []
     private var usage = ArchiveCacheUsage(retainedBytes: 0, archiveCount: 0, pendingDeletionBytes: 0)
     private var limits = ArchiveCachePreferences()
-    private var operationID: String?
+    private enum ImportEngine {
+        case zip(ArchiveCancellationToken)
+        case sevenZip
+    }
+    private var activeImport: (id: String, engine: ImportEngine)?
     private var importState: [String: Any]?
-    private var zipRequest: ArchiveService.Request?
-    private var zipCancellation: ArchiveCancellationToken?
+    private var waitingZIP: ArchiveService.Request?
+    private var zipAttempt: UUID?
     private var filename = "Archive"
     private var errors: [[String: String]] = []
     private var preview: (token: String, preferences: ArchiveCachePreferences, impact: ArchiveCacheEvictionImpact, changed: Bool)?
@@ -88,10 +94,13 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
         self.init(cacheStore: .shared, preferencesStore: ReaderPreferencesStore())
     }
 
-    init(cacheStore: ArchiveCacheStore, preferencesStore: ReaderPreferencesStore, inboxDirectory: URL? = nil) {
+    init(cacheStore: ArchiveCacheStore, preferencesStore: ReaderPreferencesStore, inboxDirectory: URL? = nil,
+         zipService: ArchiveService? = nil,
+         deliverZIPStage: @escaping StageDelivery = { action in DispatchQueue.main.async { action() } }) {
         self.cacheStore = cacheStore
         self.preferencesStore = preferencesStore
-        zip = ArchiveService(cacheStore: cacheStore)
+        zip = zipService ?? ArchiveService(cacheStore: cacheStore)
+        self.deliverZIPStage = deliverZIPStage
         sevenZip = ArchiveImportCoordinator(cacheStore: cacheStore)
         self.inboxDirectory = inboxDirectory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Inbox", isDirectory: true)
@@ -148,7 +157,7 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
             failMessage("Unable to Open Archive", "Choose a ZIP, CBZ, or 7z file.")
             return
         }
-        guard !working, operationID == nil, !pendingPicker, activePicker == nil,
+        guard !working, activeImport == nil, !pendingPicker, activePicker == nil,
               pendingExternalArchive == nil else {
             failMessage("Unable to Open Archive", ServiceError.busy.localizedDescription)
             return
@@ -162,7 +171,7 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
     }
 
     private func openPendingExternalArchive() {
-        guard ready, presenter != nil, !working, operationID == nil,
+        guard ready, presenter != nil, !working, activeImport == nil,
               let pending = pendingExternalArchive else { return }
         if let opened = pendingPresentation {
             pendingPresentation = nil
@@ -181,14 +190,17 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
 
     #if DEBUG && targetEnvironment(simulator)
     private var importedTestFixture = false
+    private var testSource: URL?
     private func importTestFixtureIfNeeded() {
         guard !importedTestFixture, ready,
               UUID(uuidString: ProcessInfo.processInfo.environment["ZIPIMAGEVIEWER_TEST_CACHE_ID"] ?? "") != nil,
               let encoded = ProcessInfo.processInfo.environment["ZIPIMAGEVIEWER_RN_TEST_ARCHIVE"],
               let data = Data(base64Encoded: encoded) else { return }
+        let ext = ProcessInfo.processInfo.environment["ZIPIMAGEVIEWER_RN_TEST_EXTENSION"] ?? "7z"
+        guard ["zip", "cbz", "7z"].contains(ext), !busy else { return }
         importedTestFixture = true
-        let source = FileManager.default.temporaryDirectory.appendingPathComponent("rn-test-\(UUID()).7z")
-        do { try data.write(to: source); beginImport(source) }
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("rn-test-\(UUID()).\(ext)")
+        do { try data.write(to: source, options: .atomic); testSource = source; beginImport(source) }
         catch { fail(error) }
     }
     #endif
@@ -212,7 +224,7 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
         }
     }
 
-    private var busy: Bool { working || operationID != nil || session != nil || pendingPresentation != nil }
+    private var busy: Bool { working || activeImport != nil || session != nil || pendingPresentation != nil }
     private func requireIdle() throws {
         guard ready, !busy, pendingExternalArchive == nil else { throw ServiceError.busy }
     }
@@ -241,28 +253,26 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
                 await self.refresh()
             }
         case "submitPassword":
-            guard command["operationId"] as? String == operationID, operationID != nil,
+            guard let operation = activeImport, command["operationId"] as? String == operation.id,
                   importState?["passwordRequired"] as? Bool == true,
                   let password = command["password"] as? String else { throw ServiceError.staleOperation }
-            setImport(phase: "opening", cancellable: true)
-            if let request = zipRequest { extractZIP(request, password: password) }
-            else { Task { await sevenZip.submitPassword(password) } }
-        case "cancelImport":
-            guard command["operationId"] as? String == operationID, operationID != nil,
-                  importState?["cancellable"] as? Bool == true else { throw ServiceError.staleOperation }
-            let wasWaitingForPassword = importState?["passwordRequired"] as? Bool == true
-            setImport(phase: "cancelling", cancellable: false)
-            if let cancellation = zipCancellation {
-                cancellation.cancel()
-                // Running work owns rollback; waiting-for-password has no active worker.
-                guard let request = zipRequest, wasWaitingForPassword else { return }
-                zipRequest = nil
+            switch operation.engine {
+            case .zip(let cancellation):
+                guard let request = waitingZIP else { throw ServiceError.staleOperation }
+                waitingZIP = nil
+                setImport(phase: "opening", cancellable: true)
+                extractZIP(request, password: password, cancellation: cancellation)
+            case .sevenZip:
+                setImport(phase: "opening", cancellable: true)
                 Task {
-                    do { try await onWorker { try self.zip.discard(request) } }
-                    catch { fail(error) }
-                    finishImport(); await refresh()
+                    guard activeImport?.id == operation.id else { return }
+                    await sevenZip.submitPassword(password)
                 }
-            } else { Task { await sevenZip.cancel() } }
+            }
+        case "cancelImport":
+            guard let id = activeImport?.id, command["operationId"] as? String == id else { throw ServiceError.staleOperation }
+            // The tap may have crossed the commit notification in flight.
+            cancelImport()
         case "presentationReady": presentPendingNativeUI()
         case "closeReader":
             if let pending = pendingPresentation { pendingPresentation = nil; pending.release(); changed() }
@@ -403,27 +413,28 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
 
     func beginImport(_ source: URL) {
         guard ready, !busy else { return }
-        operationID = UUID().uuidString
+        let id = UUID().uuidString
+        let engine: ImportEngine = source.pathExtension.lowercased() == "7z" ? .sevenZip : .zip(ArchiveCancellationToken())
+        activeImport = (id, engine)
         filename = source.lastPathComponent
         let compress = limits.compressExtractedImages
         setImport(phase: "preparingSource", cancellable: true)
-        if source.pathExtension.lowercased() == "7z" {
-            Task { await sevenZip.beginImport(from: source, compressExtractedImages: compress) }
-        } else {
-            let cancellation = ArchiveCancellationToken()
-            zipCancellation = cancellation
-            let token = operationID
-            let stages = stageCallback(token)
+        switch engine {
+        case .sevenZip:
+            Task {
+                // Backgrounding can cancel the reservation before this first turn.
+                guard activeImport?.id == id else { return }
+                await sevenZip.beginImport(from: source, compressExtractedImages: compress)
+            }
+        case .zip(let cancellation):
+            let stages = beginZIPAttempt()
             Task {
                 do {
-                    let preparation = try await onWorker { try self.zip.prepareArchive(at: source, compressExtractedImages: compress, cancellation: cancellation, onStage: stages) }
-                    if cancellation.isCancelled {
-                        await onWorkerValue {
-                            if case .archive(let request) = preparation { try? self.zip.discard(request) }
-                            self.zip.takePreparedSession()?.release()
-                        }
-                        throw ArchiveImportError.cancelled
+                    let preparation = try await onWorker {
+                        try self.zip.prepareArchive(at: source, compressExtractedImages: compress,
+                                                    cancellation: cancellation, onStage: stages)
                     }
+                    zipAttempt = nil
                     switch preparation {
                     case .cached:
                         let opened = await onWorkerValue { self.zip.takePreparedSession() }
@@ -431,48 +442,89 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
                         if cancellation.isCancelled { opened?.release() }
                         else if let opened { prepareReader(opened) }
                     case .archive(let request):
-                        zipRequest = request
-                        if request.requiresPassword { passwordPrompt("This archive is encrypted. Enter the password to continue.") }
-                        else { extractZIP(request, password: nil) }
+                        if cancellation.isCancelled { discardZIP(request) }
+                        else if request.requiresPassword {
+                            waitingZIP = request
+                            passwordPrompt("This archive is encrypted. Enter the password to continue.")
+                        } else { extractZIP(request, password: nil, cancellation: cancellation) }
                     }
-                } catch { finishImport(); if (error as? ArchiveImportError) != .cancelled { fail(error) }; await refresh() }
+                } catch {
+                    finishImport()
+                    if !cancellation.isCancelled { fail(error) }
+                    await refresh()
+                }
             }
         }
     }
 
-    private func stageCallback(_ token: String?) -> (ImportPresentationState) -> Void {
-        { [weak self] state in
-            Task { @MainActor in
-                guard let self, self.operationID == token, token != nil,
-                      state.stage != .completed, state.stage != .failed, state.stage != .waitingForPassword,
-                      self.zipCancellation?.isCancelled != true else { return }
+    /// Each preparation and extraction has its own callback lifetime, even
+    /// though password retries keep the operation ID and staged source.
+    private func beginZIPAttempt() -> (ImportPresentationState) -> Void {
+        let attempt = UUID()
+        zipAttempt = attempt
+        let deliver = deliverZIPStage
+        return { [weak self] state in
+            guard state.stage != .completed, state.stage != .failed, state.stage != .waitingForPassword else { return }
+            deliver {
+                guard let self, self.zipAttempt == attempt else { return }
+                if state.stage == .committing { self.zipAttempt = nil }
                 self.setImport(phase: String(describing: state.stage), fraction: state.progress, cancellable: state.canCancel)
             }
         }
     }
 
-    private func extractZIP(_ request: ArchiveService.Request, password: String?) {
-        let callback = stageCallback(operationID)
-        guard let cancellation = zipCancellation else { return }
+    private func extractZIP(_ request: ArchiveService.Request, password: String?, cancellation: ArchiveCancellationToken) {
+        let callback = beginZIPAttempt()
         Task {
             do {
-                let opened: ArchiveReaderSession? = try await onWorker {
+                let opened = try await onWorker {
                     _ = try self.zip.extract(request, password: password, cancellation: cancellation, onStage: callback)
                     return self.zip.takePreparedSession()
                 }
-                zipRequest = nil
                 finishImport()
-                if cancellation.isCancelled { opened?.release() }
-                else if let opened { prepareReader(opened) }
+                // Publication may already have replaced the previous copy.
+                if let opened { prepareReader(opened) }
                 await refresh()
             } catch {
+                zipAttempt = nil
                 if cancellation.isCancelled {
-                    try? await onWorker { try self.zip.discard(request) }
-                    zipRequest = nil; finishImport(); await refresh()
+                    discardZIP(request)
                 } else if case ArchiveService.ImportError.zipExtractionFailed = error {
+                    waitingZIP = request
                     passwordPrompt("The password may be incorrect or the archive may be damaged. You can try another password.")
-                } else { zipRequest = nil; finishImport(); if (error as? ArchiveImportError) != .cancelled { fail(error) }; await refresh() }
+                } else {
+                    finishImport()
+                    if (error as? ArchiveImportError) != .cancelled { fail(error) }
+                    await refresh()
+                }
             }
+        }
+    }
+
+    private func discardZIP(_ request: ArchiveService.Request) {
+        Task {
+            do { try await onWorker { try self.zip.discard(request) } }
+            catch { fail(error) }
+            finishImport()
+            await refresh()
+        }
+    }
+
+    private func cancelImport() {
+        guard importState?["cancellable"] as? Bool == true, let engine = activeImport?.engine else { return }
+        switch engine {
+        case .zip(let cancellation):
+            cancellation.cancel()
+            guard cancellation.isCancelled else { return } // The store owns the commit.
+            zipAttempt = nil
+            let request = waitingZIP
+            waitingZIP = nil
+            setImport(phase: "cancelling", cancellable: false)
+            // Otherwise the running preparation or extraction owns rollback.
+            if let request { discardZIP(request) }
+        case .sevenZip:
+            if sevenZip.isBusy { sevenZip.requestCancellation() }
+            else { finishImport() } // Reserved, but the startup task has not run.
         }
     }
 
@@ -493,11 +545,12 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
         }
     }
 
-    private func setImport(phase: String, fraction: Double? = nil, cancellable: Bool) {
-        guard let operationID else { return }
+    private func setImport(phase: String, fraction: Double? = nil, cancellable: Bool, passwordMessage: String? = nil) {
+        guard let operationID = activeImport?.id else { return }
         let phaseChanged = importState?["phase"] as? String != phase
         importState = ["id": operationID, "phase": phase, "fraction": fraction as Any? ?? NSNull(),
-                       "busy": true, "passwordRequired": false, "cancellable": cancellable]
+                       "busy": true, "passwordRequired": passwordMessage != nil, "cancellable": cancellable]
+        importState?["passwordMessage"] = passwordMessage
         if phaseChanged || Date().timeIntervalSince(lastProgressEmission) >= 0.1 {
             lastProgressEmission = Date(); changed()
         } else if progressEmission == nil {
@@ -511,14 +564,18 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
     }
 
     private func passwordPrompt(_ message: String) {
-        setImport(phase: "waitingForPassword", cancellable: true)
-        importState?["passwordRequired"] = true
-        importState?["passwordMessage"] = message
-        changed()
+        setImport(phase: "waitingForPassword", cancellable: true, passwordMessage: message)
     }
 
     private func finishImport() {
-        endBackgroundTask(); zipCancellation = nil; zipRequest = nil; operationID = nil; importState = nil
+        endBackgroundTask()
+        activeImport = nil
+        waitingZIP = nil
+        zipAttempt = nil
+        importState = nil
+        #if DEBUG && targetEnvironment(simulator)
+        if let testSource { try? FileManager.default.removeItem(at: testSource); self.testSource = nil }
+        #endif
         activeExternalArchive = nil
         changed()
     }
@@ -646,28 +703,18 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
     }
 
     @objc private func activated() { Task { await refresh(); presentPendingNativeUI() } }
-    @objc private func backgrounded() {
+    @objc func backgrounded() {
         flushProgress()
-        guard sevenZip.isBusy || zipCancellation != nil else { return }
+        guard let id = activeImport?.id else { return }
         if backgroundTask == .invalid {
             backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Archive cleanup") { [weak self] in
-                Task { @MainActor in self?.endBackgroundTask() }
-            }
-        }
-        if let cancellation = zipCancellation {
-            cancellation.cancel()
-            if let request = zipRequest, importState?["passwordRequired"] as? Bool == true {
-                zipRequest = nil
-                Task {
-                    try? await onWorker { try self.zip.discard(request) }
-                    finishImport(); await refresh()
+                Task { @MainActor in
+                    guard self?.activeImport?.id == id else { return }
+                    self?.endBackgroundTask()
                 }
-            } else {
-                setImport(phase: "cancelling", cancellable: false)
             }
-        } else {
-            Task { await sevenZip.cancel(); endBackgroundTask() }
         }
+        cancelImport()
     }
 
     private func endBackgroundTask() {
@@ -704,7 +751,7 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
     func snapshot() -> String {
         let prefs = preferencesStore.preferences
         var value: [String: Any] = [
-            "protocolVersion": 1, "revision": revision, "ready": ready, "busy": working || operationID != nil || pendingExternalArchive != nil,
+            "protocolVersion": 1, "revision": revision, "ready": ready, "busy": working || activeImport != nil || pendingExternalArchive != nil,
             "capabilities": ["pickerPreferences": false],
             "archives": archives.map { ["id": $0.id.uuidString, "title": $0.displayName, "pageCount": $0.imageCount,
                 "retainedBytes": $0.retainedBytes, "available": $0.isAvailable, "progress": $0.imageCount > 0 ? Double(min(max(1, $0.position.index + 1), $0.imageCount)) / Double($0.imageCount) : 0,
