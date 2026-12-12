@@ -360,6 +360,135 @@ final class NativeAppServiceTests: XCTestCase {
         XCTAssertTrue(state["import"] is NSNull)
     }
 
+    func testDelayedPreparationAndExtractionProgressCannotReplaceCBZPasswordPrompts() async throws {
+        let held = HeldZIPStages()
+        service = NativeAppService(cacheStore: store, preferencesStore: ReaderPreferencesStore(defaults: defaults),
+                                   deliverZIPStage: held.enqueue)
+        _ = try await snapshot()
+        service.beginImport(try encryptedFixture("cbz"))
+        let initial = try await passwordOperation()
+        held.drain()
+        let first = try await snapshot()
+        XCTAssertEqual((first["import"] as? [String: Any])?["passwordRequired"] as? Bool, true)
+        _ = try await dispatch(#"{"type":"submitPassword","operationId":"\#(initial)","password":"wrong"}"#)
+        let retry = try await passwordOperation()
+        XCTAssertEqual(retry, initial)
+        held.drain()
+        let second = try await snapshot()
+        let prompt = try XCTUnwrap(second["import"] as? [String: Any])
+        XCTAssertEqual(prompt["passwordRequired"] as? Bool, true)
+        XCTAssertTrue((prompt["passwordMessage"] as? String)?.contains("incorrect") == true)
+        _ = try await dispatch(#"{"type":"submitPassword","operationId":"\#(retry)","password":"test-password"}"#)
+        _ = try await waitForState { $0["reader"] is [String: Any] }
+        held.drain()
+        let opened = try await snapshot()
+        XCTAssertTrue(opened["import"] is NSNull)
+        XCTAssertEqual(try store.list().map(\.format), ["cbz"])
+        XCTAssertEqual(try store.list().first?.imageCount, 3)
+        _ = try await dispatch(#"{"type":"closeReader"}"#)
+    }
+
+    func testBackgroundRevokesZIPPasswordBeforeDiscardAndIgnoresRepeatedCancel() async throws {
+        let work = root.appendingPathComponent("work")
+        let manager = ImportGateFileManager()
+        let entered = expectation(description: "discard started once")
+        entered.assertForOverFulfill = true
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        manager.beforeRemoval = {
+            entered.fulfill()
+            _ = release.wait(timeout: .now() + 10)
+        }
+        let zip = ArchiveService(workDirectory: work, fileManager: manager, cacheStore: store)
+        service = NativeAppService(cacheStore: store, preferencesStore: ReaderPreferencesStore(defaults: defaults),
+                                   zipService: zip)
+        _ = try await snapshot()
+        let source = try encryptedFixture("zip")
+        service.beginImport(source)
+        let id = try await passwordOperation()
+        service.backgrounded()
+        await fulfillment(of: [entered], timeout: 5)
+        service.backgrounded()
+        let state = try await dispatch(#"{"type":"cancelImport","operationId":"\#(id)"}"#)
+        let progress = try XCTUnwrap(state["import"] as? [String: Any])
+        XCTAssertEqual(progress["phase"] as? String, "cancelling")
+        XCTAssertEqual(progress["passwordRequired"] as? Bool, false)
+        XCTAssertEqual(progress["cancellable"] as? Bool, false)
+        do {
+            _ = try await dispatch(#"{"type":"submitPassword","operationId":"\#(id)","password":"test-password"}"#)
+            XCTFail("A discarded request cannot accept a password")
+        } catch { }
+        release.signal()
+        let idle = try await waitForState { $0["busy"] as? Bool == false }
+        XCTAssertTrue(idle["error"] is NSNull)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: work.path).isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+        XCTAssertTrue(try store.list().isEmpty)
+    }
+
+    func testBackgroundBeforeSevenZipStartupReleasesReservationAndCannotStartOldTask() async throws {
+        _ = try await snapshot()
+        let bundle = Bundle(for: Self.self)
+        let fixture = try XCTUnwrap(bundle.url(forResource: "headers-lzma-solid", withExtension: "7z", subdirectory: "SevenZip")
+            ?? bundle.url(forResource: "headers-lzma-solid", withExtension: "7z"))
+        service.beginImport(fixture)
+        service.backgrounded() // Same actor turn, before the coordinator can start.
+        let idle = try JSONSerialization.jsonObject(with: Data(service.snapshot().utf8)) as! [String: Any]
+        XCTAssertTrue(idle["import"] is NSNull)
+        XCTAssertEqual(idle["busy"] as? Bool, false)
+        service.beginImport(try externalZIP("next.zip"))
+        let state = try await waitForState { $0["reader"] is [String: Any] }
+        XCTAssertEqual((state["reader"] as? [String: Any])?["title"] as? String, "next.zip")
+        XCTAssertTrue(state["import"] is NSNull)
+        _ = try await dispatch(#"{"type":"closeReader"}"#)
+    }
+
+    func testLateCancelAndBackgroundCannotHideZIPPublicationWithDelayedStages() async throws {
+        let manager = ImportGateFileManager()
+        let renamed = expectation(description: "ZIP moved into the cache")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        manager.afterCommitRename = {
+            renamed.fulfill()
+            _ = release.wait(timeout: .now() + 10)
+        }
+        store = ArchiveCacheStore(cacheDirectory: root.appendingPathComponent("cache"),
+                                  supportDirectory: root.appendingPathComponent("support"),
+                                  defaults: defaults, fileManager: manager)
+        let held = HeldZIPStages()
+        service = NativeAppService(cacheStore: store, preferencesStore: ReaderPreferencesStore(defaults: defaults),
+                                   deliverZIPStage: held.enqueue)
+        _ = try await snapshot()
+        service.beginImport(try externalZIP("late.zip"))
+        await fulfillment(of: [renamed], timeout: 5)
+        let before = try await snapshot()
+        let id = try XCTUnwrap((before["import"] as? [String: Any])?["id"] as? String)
+        _ = try await dispatch(#"{"type":"cancelImport","operationId":"\#(id)"}"#)
+        service.backgrounded()
+        held.drain()
+        let saving = try await snapshot()
+        let progress = try XCTUnwrap(saving["import"] as? [String: Any])
+        XCTAssertEqual(progress["phase"] as? String, "committing")
+        XCTAssertEqual(progress["cancellable"] as? Bool, false)
+        release.signal()
+        let state = try await waitForState { $0["reader"] is [String: Any] }
+        XCTAssertTrue(state["error"] is NSNull)
+        XCTAssertEqual((state["reader"] as? [String: Any])?["archiveId"] as? String, try store.list().first?.id.uuidString)
+        XCTAssertEqual(try store.list().map(\.format), ["zip"])
+        _ = try await dispatch(#"{"type":"closeReader"}"#)
+    }
+
+    private func encryptedFixture(_ ext: String) throws -> URL {
+        let bundle = Bundle(for: Self.self)
+        return try XCTUnwrap(bundle.url(forResource: "encrypted", withExtension: ext, subdirectory: "SevenZip")
+            ?? bundle.url(forResource: "encrypted", withExtension: ext))
+    }
+
+    private func passwordOperation() async throws -> String {
+        let state = try await waitForState { ($0["import"] as? [String: Any])?["passwordRequired"] as? Bool == true }
+        return try XCTUnwrap((state["import"] as? [String: Any])?["id"] as? String)
+    }
+
     private func externalZIP(_ name: String) throws -> URL {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let source = root.appendingPathComponent(name)
@@ -411,6 +540,24 @@ final class NativeAppServiceTests: XCTestCase {
             }
         }
         return try JSONSerialization.jsonObject(with: Data(value.utf8)) as! [String: Any]
+    }
+}
+
+private final class HeldZIPStages {
+    private let lock = NSLock()
+    private var stages: [@MainActor () -> Void] = []
+
+    func enqueue(_ action: @escaping @MainActor () -> Void) {
+        lock.withLock { stages.append(action) }
+    }
+
+    @MainActor func drain() {
+        let pending = lock.withLock {
+            defer { stages.removeAll() }
+            return stages
+        }
+        XCTAssertFalse(pending.isEmpty)
+        pending.forEach { $0() }
     }
 }
 

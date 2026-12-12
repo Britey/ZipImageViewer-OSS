@@ -16,7 +16,8 @@ final class ReactNativeMVPUITests: XCTestCase {
     }
 
     @MainActor
-    private func launch(fixture: String? = nil, id: String = UUID().uuidString) throws -> XCUIApplication {
+    private func launch(fixture: String? = nil, fileExtension: String = "7z",
+                        id: String = UUID().uuidString) throws -> XCUIApplication {
         #if !targetEnvironment(simulator)
         throw XCTSkip("Disposable fixture injection requires Debug simulator.")
         #else
@@ -24,7 +25,9 @@ final class ReactNativeMVPUITests: XCTestCase {
         app.launchEnvironment["ZIPIMAGEVIEWER_TEST_CACHE_ID"] = id
         app.launchEnvironment["ZIPIMAGEVIEWER_USE_BUNDLED_JS"] = "1"
         if let fixture {
-            let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: fixture, withExtension: "7z", subdirectory: "SevenZip"))
+            let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: fixture, withExtension: fileExtension,
+                                                              subdirectory: "SevenZip"))
+            app.launchEnvironment["ZIPIMAGEVIEWER_RN_TEST_EXTENSION"] = fileExtension
             app.launchEnvironment["ZIPIMAGEVIEWER_RN_TEST_ARCHIVE"] = try Data(contentsOf: url).base64EncodedString()
         }
         app.launch()
@@ -281,6 +284,85 @@ final class ReactNativeMVPUITests: XCTestCase {
         waitForExpectations(timeout: 5)
         app.buttons["readerClose"].tap()
         XCTAssertTrue(app.buttons["openArchive"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testEncryptedZIPRetryAndResume() throws {
+        try verifyRetryAndResume("zip")
+    }
+
+    @MainActor
+    func testEncryptedCBZRetryAndResume() throws {
+        try verifyRetryAndResume("cbz")
+    }
+
+    @MainActor
+    private func verifyRetryAndResume(_ ext: String) throws {
+        let id = UUID().uuidString
+        let app = try launch(fixture: "encrypted", fileExtension: ext, id: id)
+        let field = app.secureTextFields["passwordInput"]
+        XCTAssertTrue(field.waitForExistence(timeout: 30))
+        field.tap()
+        field.typeText("wrong")
+        app.buttons["submitPassword"].tap()
+        let retry = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "password may be incorrect")).firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["readerClose"].exists)
+        expectation(for: NSPredicate(format: "hittable == true AND enabled == true"), evaluatedWith: field)
+        waitForExpectations(timeout: 10)
+        field.tap()
+        field.typeText("test-password")
+        app.buttons["submitPassword"].tap()
+        XCTAssertTrue(app.buttons["readerClose"].waitForExistence(timeout: 30))
+        XCTAssertEqual(app.buttons["readerPageButton"].value as? String, "Current page 1 of 3")
+        app.swipeLeft()
+        expectation(for: NSPredicate(format: "value == %@", "Current page 2 of 3"),
+                    evaluatedWith: app.buttons["readerPageButton"])
+        waitForExpectations(timeout: 10)
+        app.buttons["readerClose"].tap()
+        XCTAssertTrue(app.staticTexts["67% read"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts[ext.uppercased()].exists)
+        app.terminate()
+
+        let relaunched = try launch(id: id)
+        let resume = relaunched.buttons["Resume reading"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 30))
+        resume.tap()
+        XCTAssertTrue(relaunched.buttons["readerClose"].waitForExistence(timeout: 30))
+        XCTAssertEqual(relaunched.buttons["readerPageButton"].value as? String, "Current page 2 of 3")
+        XCTAssertFalse(relaunched.secureTextFields["passwordInput"].exists)
+    }
+
+    @MainActor
+    func testCancelEncryptedZIPReturnsToEmptyLibrary() throws {
+        let app = try launch(fixture: "encrypted", fileExtension: "zip")
+        XCTAssertTrue(app.secureTextFields["passwordInput"].waitForExistence(timeout: 30))
+        app.buttons["Cancel import"].tap()
+        verifyEmptyLibraryAfterCancellation(app)
+    }
+
+    @MainActor
+    func testBackgroundDismissesEncryptedCBZPassword() throws {
+        let app = try launch(fixture: "encrypted", fileExtension: "cbz")
+        XCTAssertTrue(app.secureTextFields["passwordInput"].waitForExistence(timeout: 30))
+        XCUIDevice.shared.press(.home)
+        expectation(for: NSPredicate { _, _ in
+            app.state == .runningBackground || app.state == .runningBackgroundSuspended
+        }, evaluatedWith: app)
+        waitForExpectations(timeout: 10)
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        verifyEmptyLibraryAfterCancellation(app)
+    }
+
+    @MainActor
+    private func verifyEmptyLibraryAfterCancellation(_ app: XCUIApplication) {
+        expectation(for: NSPredicate(format: "hittable == true AND enabled == true"),
+                    evaluatedWith: app.buttons["openEmptyArchive"])
+        waitForExpectations(timeout: 10)
+        XCTAssertFalse(app.secureTextFields["passwordInput"].exists)
+        XCTAssertFalse(app.buttons["readerClose"].exists)
+        XCTAssertFalse(app.buttons["Resume reading"].exists)
     }
 
     @MainActor

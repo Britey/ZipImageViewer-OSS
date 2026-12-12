@@ -25,6 +25,41 @@ struct ArchiveOutputPolicy {
         }
     }
 
+    /// Validate the extractor's list independently before handing files to the
+    /// image processor. Only the trusted prefix may have a filesystem alias.
+    static func validatedImages(_ images: [URL], in directory: URL,
+                                cancellation: ArchiveCancellationToken) throws -> [URL] {
+        let invalid = ArchiveImportError.unsafeOutput("Expected a regular image inside the extraction directory.")
+        let requested = directory.standardizedFileURL
+        let attributes = try requested.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard attributes.isDirectory == true, attributes.isSymbolicLink != true else { throw invalid }
+        let root = requested.resolvingSymlinksInPath().standardizedFileURL
+        let prefixes = [requested.path + "/", root.path + "/"]
+        var checkedDirectories = Set<URL>()
+        return try images.compactMap { image in
+            try cancellation.checkCancellation()
+            let path = image.path
+            guard image.isFileURL, let prefix = prefixes.first(where: { path.hasPrefix($0) }) else { throw invalid }
+            let relative = String(path.dropFirst(prefix.count))
+            let components = relative.split(separator: "/", omittingEmptySubsequences: false)
+            guard !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { throw invalid }
+            guard isSupportedImage(relative) else { return nil }
+            var parent = root
+            for component in components.dropLast() {
+                parent.appendPathComponent(String(component), isDirectory: true)
+                if checkedDirectories.contains(parent) { continue }
+                let values = try parent.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isHiddenKey])
+                guard values.isDirectory == true, values.isSymbolicLink != true else { throw invalid }
+                if values.isHidden == true { return nil }
+                checkedDirectories.insert(parent)
+            }
+            let file = root.appendingPathComponent(relative, isDirectory: false)
+            let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isHiddenKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true else { throw invalid }
+            return values.isHidden == true ? nil : file
+        }
+    }
+
     mutating func reserve(entryName: String, size: UInt64) throws -> URL {
         guard !entryName.isEmpty, !entryName.hasPrefix("/"),
               !entryName.contains("\\"), !entryName.contains(":"),

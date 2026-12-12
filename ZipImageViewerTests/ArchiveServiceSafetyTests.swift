@@ -52,6 +52,32 @@ final class ArchiveServiceSafetyTests: XCTestCase {
         }
     }
 
+    func testExtractorCannotPassAnOutsideFileToPagePreparation() throws {
+        struct OutsideExtractor: ArchiveExtracting {
+            let outside: URL
+            func extract(archiveURL: URL, destinationURL: URL, password: String?,
+                         cancellation: ArchiveCancellationToken,
+                         progress: @escaping (ArchiveImportProgress) -> Void) throws -> [URL] {
+                [outside]
+            }
+        }
+        try workspace { root, source, store in
+            let outside = root.appendingPathComponent("outside.png")
+            try Data([1]).write(to: outside)
+            let token = ArchiveCancellationToken()
+            let service = ArchiveService(workDirectory: root.appendingPathComponent("work"), cacheStore: store,
+                                         imageProcessor: CancellingProcessor(token: token),
+                                         zipExtractor: OutsideExtractor(outside: outside))
+            guard case .archive(let request) = try service.prepareArchive(at: source) else { return XCTFail("Missing request") }
+            XCTAssertThrowsError(try service.extract(request, password: nil, cancellation: token)) {
+                guard case ArchiveImportError.unsafeOutput = $0 else { return XCTFail("Unexpected \($0)") }
+            }
+            XCTAssertFalse(token.isCancelled, "The image processor must not run")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: request.directory.path))
+            XCTAssertEqual(try Data(contentsOf: outside), Data([1]))
+        }
+    }
+
     func testPasswordFailureKeepsOnlyRetrySource() throws {
         try workspace { root, source, store in
             let service = ArchiveService(workDirectory: root.appendingPathComponent("work"), cacheStore: store,

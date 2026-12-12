@@ -62,7 +62,9 @@ Reader settings persist across launches and apply immediately to an open archive
 
 Cached images from encrypted archives are decrypted and reopen without another password; passwords are never saved. iOS may purge cached files, in which case the recent row offers reselection. Picker imports still hash the source to detect changed contents. Existing temporary single-archive caches are cleared on first launch of this version; recent entries accumulate through new opens.
 
-7z imports run in the background, preserve password whitespace and Unicode, and support progress and cancellation. The app supports single-volume LZMA and LZMA2 and the tested PPMd archive types. See the [native bridge notes](android/app/src/main/cpp/README.md) for extraction and allocation limits.
+On iOS, keep the app open while importing ZIP, CBZ or 7z files. The progress indicator describes the current stage. Password retries reuse the staged copy. Cancelling or sending the app to the background stops a pending import and lets native work finish before removing temporary files. You can still cancel while pages are copied into the cache. Once **Saving archive** begins, the app finishes the transaction and opens the reader on success, even if you leave and return.
+
+7z imports preserve password whitespace and Unicode. The app supports single-volume LZMA and LZMA2 and the tested PPMd archive types. See the [native bridge notes](android/app/src/main/cpp/README.md) for extraction and allocation limits.
 
 ## Local verification
 

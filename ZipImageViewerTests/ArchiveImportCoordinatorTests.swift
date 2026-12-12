@@ -1,6 +1,24 @@
 import XCTest
 @testable import ZipImageViewer
 
+/// Pauses a real file operation on the worker while the main actor handles cancellation.
+final class ImportGateFileManager: FileManager, @unchecked Sendable {
+    var afterCommitRename: (() -> Void)?
+    var beforeRemoval: (() -> Void)?
+
+    override func moveItem(at source: URL, to destination: URL) throws {
+        try super.moveItem(at: source, to: destination)
+        if destination.deletingLastPathComponent().lastPathComponent == "archives" {
+            afterCommitRename?()
+        }
+    }
+
+    override func removeItem(at url: URL) throws {
+        beforeRemoval?()
+        try super.removeItem(at: url)
+    }
+}
+
 final class ArchiveImportCoordinatorTests: XCTestCase {
     private final class FakeExtractor: ArchiveExtracting {
         var body: (URL, URL, String?, ArchiveCancellationToken, @escaping (ArchiveImportProgress) -> Void) throws -> [URL]
@@ -10,16 +28,6 @@ final class ArchiveImportCoordinatorTests: XCTestCase {
         func extract(archiveURL: URL, destinationURL: URL, password: String?, cancellation: ArchiveCancellationToken,
                      progress: @escaping (ArchiveImportProgress) -> Void) throws -> [URL] {
             try body(archiveURL, destinationURL, password, cancellation, progress)
-        }
-    }
-
-    private final class CommitGateFileManager: FileManager, @unchecked Sendable {
-        var afterCommitRename: (() -> Void)?
-        override func moveItem(at source: URL, to destination: URL) throws {
-            try super.moveItem(at: source, to: destination)
-            if destination.deletingLastPathComponent().lastPathComponent == "archives" {
-                afterCommitRename?()
-            }
         }
     }
 
@@ -52,9 +60,10 @@ final class ArchiveImportCoordinatorTests: XCTestCase {
             return images
         }
         var access = ArchiveImportCoordinator.SourceAccess()
-        access.copy = { source, destination in
+        access.copy = { source, destination, copier, token, progress in
             copies += 1
-            try FileManager.default.copyItem(at: source, to: destination)
+            XCTAssertNil(copier.maximumBytes)
+            try copier.copy(source, to: destination, cancellation: token, progress: progress)
         }
         let coordinator = ArchiveImportCoordinator(rootDirectory: files.root, extractor: fake, sourceAccess: access)
         await coordinator.beginImport(from: files.source)
@@ -241,10 +250,10 @@ final class ArchiveImportCoordinatorTests: XCTestCase {
         let files = try fixture()
         defer { try? FileManager.default.removeItem(at: files.base) }
         let committed = expectation(description: "cache directory committed")
-        let cancelling = expectation(description: "late cancellation requested")
+        let committing = expectation(description: "non-cancellable commit reported")
         let release = DispatchSemaphore(value: 0)
         defer { release.signal() }
-        let manager = CommitGateFileManager()
+        let manager = ImportGateFileManager()
         manager.afterCommitRename = {
             committed.fulfill()
             _ = release.wait(timeout: .now() + 10)
@@ -254,11 +263,13 @@ final class ArchiveImportCoordinatorTests: XCTestCase {
                                       fileManager: manager)
         let fake = FakeExtractor { _, output, _, _, _ in try Self.writeImage(to: output) }
         let coordinator = ArchiveImportCoordinator(rootDirectory: files.root, extractor: fake, cacheStore: store)
-        coordinator.onStateChange = { if case .cancelling = $0 { cancelling.fulfill() } }
+        coordinator.onStateChange = {
+            if case .committing = $0 { committing.fulfill() }
+            if case .cancelling = $0 { XCTFail("Too late to cancel a committed import") }
+        }
         let importing = Task { await coordinator.beginImport(from: files.source) }
-        await fulfillment(of: [committed], timeout: 5)
-        let cancel = Task { await coordinator.cancel() }
-        await fulfillment(of: [cancelling], timeout: 5)
+        await fulfillment(of: [committed, committing], timeout: 5)
+        let cancel = try XCTUnwrap(coordinator.requestCancellation())
         release.signal()
         await importing.value
         await cancel.value
@@ -270,6 +281,42 @@ final class ArchiveImportCoordinatorTests: XCTestCase {
         let session = try XCTUnwrap(coordinator.takePreparedSession())
         XCTAssertEqual(try store.list().map(\.id), [session.archiveID])
         session.release()
+    }
+
+    @MainActor
+    func testCopyStorageFailureClosesScopeRemovesPartialSourceAndAllowsRetry() async throws {
+        let files = try fixture()
+        defer { try? FileManager.default.removeItem(at: files.base) }
+        var stops = 0
+        var decodes = 0
+        var partial: URL?
+        var access = ArchiveImportCoordinator.SourceAccess()
+        access.start = { _ in true }
+        access.stop = { _ in stops += 1 }
+        access.copy = { source, destination, copier, token, progress in
+            guard partial != nil else {
+                partial = destination
+                try Data([0]).write(to: destination)
+                throw ArchiveImportError.storageFailure
+            }
+            try copier.copy(source, to: destination, cancellation: token, progress: progress)
+        }
+        let fake = FakeExtractor { _, output, _, _, _ in
+            decodes += 1
+            return try Self.writeImage(to: output)
+        }
+        let coordinator = ArchiveImportCoordinator(rootDirectory: files.root, extractor: fake, sourceAccess: access)
+        await coordinator.beginImport(from: files.source)
+        guard case .failed(let error) = coordinator.state else { return XCTFail("Expected a storage failure") }
+        XCTAssertEqual(error as? ArchiveImportError, .storageFailure)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(partial).deletingLastPathComponent().path))
+        XCTAssertEqual(stops, 1)
+        XCTAssertEqual(decodes, 0)
+        await coordinator.beginImport(from: files.source)
+        guard case .completed = coordinator.state else { return XCTFail("Expected a successful retry") }
+        XCTAssertEqual(stops, 2)
+        XCTAssertEqual(decodes, 1)
+        coordinator.takePreparedSession()?.release()
     }
 
     @MainActor
@@ -286,11 +333,11 @@ final class ArchiveImportCoordinatorTests: XCTestCase {
         var access = ArchiveImportCoordinator.SourceAccess()
         access.start = { _ in lock.withLock { scopeOpen = true }; return true }
         access.stop = { _ in lock.withLock { scopeOpen = false } }
-        access.copy = { source, destination in
+        access.copy = { source, destination, copier, token, progress in
             entered.fulfill()
             _ = release.wait(timeout: .now() + 10)
             XCTAssertTrue(lock.withLock { scopeOpen })
-            try FileManager.default.copyItem(at: source, to: destination)
+            try copier.copy(source, to: destination, cancellation: token, progress: progress)
         }
         let fake = FakeExtractor { _, output, _, _, _ in
             decoded = true
@@ -303,7 +350,9 @@ final class ArchiveImportCoordinatorTests: XCTestCase {
         let cancel = Task { await coordinator.cancel() }
         await fulfillment(of: [cancelling], timeout: 5)
         XCTAssertTrue(lock.withLock { scopeOpen })
+        let repeated = coordinator.requestCancellation()
         release.signal()
+        await repeated?.value
         await cancel.value
         await importing.value
         XCTAssertFalse(lock.withLock { scopeOpen })

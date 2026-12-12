@@ -135,6 +135,29 @@ final class ZipArchiveRegressionTests: XCTestCase {
         throw CocoaError(.fileNoSuchFile)
     }
 
+    func testExtractorListsMatchDirectoryWalkInEveryReaderOrder() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = ArchiveService(workDirectory: root)
+        for name in ["plain.zip", "plain.cbz", "plain-lzma-solid.7z", "hidden-images.7z"] {
+            let output = root.appendingPathComponent(UUID().uuidString)
+            let extractor: any ArchiveExtracting = name.hasSuffix(".7z") ? SevenZipExtractor() : ZipExtractor()
+            let token = ArchiveCancellationToken()
+            let extracted = try extractor.extract(archiveURL: fixture(name), destinationURL: output,
+                                                  password: nil, cancellation: token, progress: { _ in })
+            let validated = try ArchiveOutputPolicy.validatedImages(extracted, in: output, cancellation: token)
+            let scanned = try service.collectImageFiles(in: output).map { $0.resolvingSymlinksInPath() }
+            XCTAssertFalse(validated.isEmpty)
+            for criterion in SortCriterion.allCases {
+                for order in SortOrder.allCases {
+                    XCTAssertEqual(ImageFileSorter.sort(validated, criterion: criterion, order: order),
+                                   ImageFileSorter.sort(scanned, criterion: criterion, order: order), name)
+                }
+            }
+        }
+    }
+
     func testStandardAndAESEncryptedZIPAndCBZ() throws {
         let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: fixture("manifest.json")))
         for suffix in ["zip", "cbz"] {
@@ -217,11 +240,11 @@ final class ZipArchiveRegressionTests: XCTestCase {
         var distinctStages: [ImportPresentationState.Stage] = []
         for state in states where distinctStages.last != state.stage { distinctStages.append(state.stage) }
         XCTAssertEqual(distinctStages, [.preparingSource, .copying, .opening, .extracting, .preparingPages,
-                                        .preparingPreviews, .preparingPages, .completed])
+                                        .preparingPreviews, .preparingPages, .committing, .completed])
         XCTAssertTrue(states.allSatisfy { $0.filename == "plain.zip" })
-        XCTAssertTrue(states.filter { $0.stage != .completed }.allSatisfy(\.canCancel))
-        XCTAssertEqual(states.last?.canCancel, false)
-        XCTAssertTrue(states.filter { $0.stage != .preparingPreviews && $0.stage != .extracting }.allSatisfy { $0.progress == nil })
+        XCTAssertEqual(states.filter { !$0.canCancel }.map(\.stage), [.committing, .completed])
+        XCTAssertEqual(states.last { $0.stage == .copying }?.progress, 1)
+        XCTAssertTrue(states.filter { ![.preparingPreviews, .extracting, .copying].contains($0.stage) }.allSatisfy { $0.progress == nil })
         let session = try XCTUnwrap(service.takePreparedSession())
         session.release()
         states.removeAll()
@@ -246,7 +269,7 @@ final class ZipArchiveRegressionTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: request.url.path))
         XCTAssertFalse(try service.extract(request, password: "test-password", cancellation: cancellation, onStage: { states.append($0) }).isEmpty)
         XCTAssertEqual(states.last?.stage, .completed)
-        XCTAssertTrue(states.filter { $0.stage != .completed && $0.stage != .failed }.allSatisfy(\.canCancel))
+        XCTAssertEqual(states.filter { !$0.canCancel }.map(\.stage), [.failed, .committing, .completed])
         service.takePreparedSession()?.release()
     }
 

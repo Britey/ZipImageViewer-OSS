@@ -14,6 +14,11 @@ final class ImportPresentationStateTests: XCTestCase {
                        .preparingPreviews)
         XCTAssertEqual(ImportPresentationState.from(coordinatorState: .finalizing, filename: "Book.7z")?.stage,
                        .preparingPages)
+        XCTAssertEqual(ImportPresentationState.from(coordinatorState: .finalizing, filename: "Book.7z")?.canCancel, true)
+        XCTAssertEqual(ImportPresentationState.from(coordinatorState: .copying(0.3), filename: "Book.7z"),
+                       ImportPresentationState(stage: .copying, filename: "Book.7z", progress: 0.3, canCancel: true))
+        XCTAssertEqual(ImportPresentationState.from(coordinatorState: .committing, filename: "Book.7z"),
+                       ImportPresentationState(stage: .committing, filename: "Book.7z", canCancel: false))
         XCTAssertEqual(ImportPresentationState.from(coordinatorState: .awaitingPassword(.passwordRequired),
                                                   filename: "Book.7z")?.stage, .waitingForPassword)
         for state in [ArchiveImportCoordinator.State.cancelling, .completed([]), .failed(CocoaError(.fileReadCorruptFile))] {

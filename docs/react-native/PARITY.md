@@ -1,12 +1,12 @@
 # React Native feature parity implementation
 
-The shared library and reader now use the existing UIKit/Compose engines through native services and Fabric views. Native source grants, paths, passwords, decoded pixels, storage and reader leases stay outside JavaScript. This document describes the implementation; execution evidence is recorded in MVP.md and the Mac handoff in MACOS.md.
+The shared library and reader use the existing UIKit/Compose engines through native services and Fabric views. Native source grants, paths, decoded pixels, storage and reader leases stay outside JavaScript. The shared password form holds the current input temporarily and sends the exact text with the operation ID. Passwords are never saved or returned in snapshots. See MVP.md for execution evidence and MACOS.md for the Mac handoff.
 
 
 | Native feature | React Native port |
 |---|---|
 | Library, search, resume, covers, details and unavailable entries | Adaptive shared cards, native thumbnails, exact current page, reading progress, format, retained bytes and last-opened date. Native catalog remains the owner. iOS search folds accents as well as case; library dialogs support the app-advertised orientations. |
-| ZIP/CBZ/7z and password retries | Existing staged native import engines; shared password/progress/error UI in both library and reader roots. Incoming replacement archives keep the previous reader until a successful import. |
+| ZIP/CBZ/7z and password retries | Shared password, progress and error UI. Android keeps the previous reader during replacement. [iOS Files](../ios-files-opening.md) closes the reader and saves progress before importing. A failed replacement leaves the previous retained copy available. On iOS, cancellation remains available through cache staging. Saving the archive completes before the reader opens. |
 | Android sample, external VIEW/SEND and picker choices | Existing native intake and sample; shared controls for saved picker preferences and a one-time alternative picker. |
 | Reading, swipe/tap zones, reverse direction and animations | Existing UIKit canvas and Compose ReaderImageSurface/pipeline. Shared chrome passes empty touches to the canvas. |
 | Pinch/double-tap zoom, pan and detailed decoding | Existing native geometry, preview/detail lanes, source/memory admission, native color/orientation policy and codec fallback. Shared retry actions. |
