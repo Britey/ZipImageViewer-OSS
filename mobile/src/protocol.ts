@@ -1,7 +1,7 @@
 /** Versioned wire protocol. Native services own durable state and operation lifetimes. */
 export type ReaderPreferences = {
   showRotationButtons: boolean; showSlider: boolean; showCount: boolean; centerTap: boolean; reversed: boolean;
-  doubleTapZoom: boolean; animate: boolean; tapRatio: number; sortCriterion: 'filename' | 'modified' | 'created';
+  doubleTapZoom: boolean; animate: boolean; tapRatio: number; sortCriterion: 'filename' | 'modified' | 'created' | 'folder';
   descending: boolean; thumbnailSize: number;
 };
 export type Archive = {

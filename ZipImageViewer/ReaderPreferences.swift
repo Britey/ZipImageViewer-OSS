@@ -26,6 +26,7 @@ struct ReaderPreferences: Codable, Equatable {
         case .filename: return "Filename"
         case .modifiedDate: return "Modification date"
         case .createdDate: return "Creation date"
+        case .folder: return sortCriterion.title
         }
     }
 

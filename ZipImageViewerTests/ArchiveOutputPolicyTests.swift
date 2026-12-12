@@ -3,6 +3,23 @@ import XCTest
 @testable import ZipImageViewer
 
 final class ArchiveOutputPolicyTests: XCTestCase {
+    func testFolderOrderUsesOriginalPathsAndKeepsNestedChaptersTogether() {
+        let paths = ["cover.jpg", "Ch01/1.jpg", "Ch01/3.jpg", "Ch1/2.jpg", "Ch1/4.jpg",
+                        "Ch2/01.jpg", "Ch2/1.jpg", "Ch2/10.jpg", "Ch2/extra/1.jpg", "Ch10/1.jpg"]
+        var metadata: [URL: ArchivePreparedPage] = [:]
+        let files = paths.reversed().enumerated().map { index, path in
+            let file = URL(fileURLWithPath: "/cache/\(index).jxl")
+            metadata[file] = ArchivePreparedPage(originalRelativePath: path, storedRelativePath: file.lastPathComponent)
+            return file
+        }
+        for order in SortOrder.allCases {
+            let result = ImageFileSorter.sort(files, criterion: .folder, order: order, metadata: metadata)
+            XCTAssertEqual(result.compactMap { metadata[$0]?.originalRelativePath },
+                           order == .ascending ? paths : Array(paths.reversed()))
+        }
+        XCTAssertEqual(SortCriterion.allCases.map(\.rawValue), [0, 1, 2, 3])
+    }
+
     func testReturnedImagesMatchVisibleFilesAndReaderOrderThroughWorkspaceAlias() throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
