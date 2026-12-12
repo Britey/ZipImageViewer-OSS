@@ -78,7 +78,8 @@ class NativeProtocol(private val model: AppCoordinator, private val application:
             put("reader", model.currentArchive?.let { JSONObject().put("id", model.readerSessionId).put("archiveId", it.id).put("title", it.title).put("ui", JSONObject().apply {
                 val surface = model.readerSurface
                 put("page", surface.page); put("count", surface.count); put("displayedPage", surface.displayedPage ?: JSONObject.NULL)
-                put("controls", surface.controls); put("failed", surface.failed); put("detailFailed", surface.detailFailed); put("sorting", false)
+                put("controls", surface.controls); put("failed", surface.failed); put("detailFailed", surface.detailFailed); put("sorting", model.readerSorting)
+                put("bookmarkedPages", JSONArray(model.bookmarkedPages()))
                 put("directionOverride", when (it.readingDirectionOverride) { true -> "rtl"; false -> "ltr"; null -> "default" })
                 put("sequence", model.readerSeekSequence)
                 put("tool", model.readerTool ?: JSONObject.NULL); put("temporary", it.isTemporary); put("noticePending", model.readerNoticePending)
@@ -108,6 +109,12 @@ class NativeProtocol(private val model: AppCoordinator, private val application:
             require(value.isFinite() && value >= 0 && value <= maximum && value == kotlin.math.floor(value)) { "Invalid $name." }
             return number.toLong()
         }
+        fun requireCurrentGrid() {
+            val order = command.optJSONObject("order")
+            require(model.readerTool == "pages" && !model.readerSorting &&
+                order?.opt("sortCriterion") == model.preferences.sortCriterion.wireValue &&
+                order.opt("descending") == model.preferences.descending) { "The page order has changed." }
+        }
         fun operation() { require(command.getString("operationId") == model.operationId) { "That import is no longer active." } }
         fun idle() { require(model.ready && !model.busy && !model.cacheSettingsBusy && model.operationId == null && model.currentArchive == null) { "Finish the current operation before opening another archive or changing storage." } }
         fun archive() = model.archives.value.firstOrNull { it.id == command.getString("id") }
@@ -122,9 +129,16 @@ class NativeProtocol(private val model: AppCoordinator, private val application:
             "submitPassword" -> { operation(); require(model.passwordPrompt != null) { "No password is requested." }; model.submitPassword(command.getString("password")) }
             "cancelImport" -> { operation(); model.cancelImport() }
             "closeReader" -> model.closeReader()
-            "readerAction" -> model.readerAction(command.getString("readerId"), command.getString("action"),
-                integer("page", Int.MAX_VALUE.toDouble())?.toInt(), command.optBoolean("scrubbing", false),
-                integer("sequence", 9_007_199_254_740_991.0))
+            "readerAction" -> {
+                val action = command.getString("action")
+                if (action == "seek" && (command.has("order") || model.readerTool == "pages")) requireCurrentGrid()
+                model.readerAction(command.getString("readerId"), action, integer("page", Int.MAX_VALUE.toDouble())?.toInt(),
+                    command.optBoolean("scrubbing", false), integer("sequence", 9_007_199_254_740_991.0))
+            }
+            "toggleBookmark" -> {
+                requireCurrentGrid()
+                model.toggleBookmark(command.getString("readerId"), requireNotNull(integer("page", Int.MAX_VALUE.toDouble())).toInt())
+            }
             "setArchiveDirection" -> model.setArchiveDirection(command.getString("readerId"), when (command.getString("direction")) {
                 "default" -> null
                 "ltr" -> false

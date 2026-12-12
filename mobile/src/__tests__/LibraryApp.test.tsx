@@ -165,6 +165,23 @@ it.each(['Café.cbz', 'Cafe\u0301.cbz'])('finds accented iOS archive title %s wi
   expect(tree.root.findByType(FlatList).props.data.map((a: {id: string}) => a.id)).toEqual(['accent']);
 });
 
+it.each(['remove', 'clear'])('warns about saved reader data before %s', async action => {
+  const s = snapshot();
+  s.archives = [{id: 'one', title: 'Volume 1', available: true, retainedBytes: 10, pageCount: 3, progress: 0}];
+  await mount(s);
+  const press = async (testID: string) => act(async () => tree.root.findByProps({testID}).props.onPress());
+  if (action === 'clear') {
+    await press('openSettings');
+    await press('clearArchives');
+  } else {
+    await press('details_one');
+    await act(async () => tree.root.findAllByType(Action).find(n => n.props.title === 'Remove cached copy…')!.props.onPress());
+  }
+  const message = tree.root.findAllByType(Label).map(n => n.props.children).join(' ');
+  for (const detail of ['progress', 'bookmarks', 'reading direction']) {expect(message).toContain(detail);}
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
 it('combines offline and search filters without changing native recency or losing ties', async () => {
   const state = snapshot();
   const item = {available: true, retainedBytes: 12, pageCount: 3, progress: 0, lastOpenedAt: '2026-01-01'};

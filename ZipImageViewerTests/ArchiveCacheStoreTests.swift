@@ -68,17 +68,70 @@ final class ArchiveCacheStoreTests: XCTestCase {
         replacement.release()
     }
 
-    func testFailedDirectionWriteLeavesCatalogUnchanged() throws {
+    func testFailedReaderEditsLeaveCatalogUnchanged() throws {
         let opened = try publish("a")
         let url = root.appendingPathComponent("support/recent-archives.json")
         try FileManager.default.removeItem(at: url)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
         XCTAssertThrowsError(try store.setReadingDirection(archiveID: opened.archiveID, reversed: true))
+        XCTAssertThrowsError(try store.toggleBookmark(archiveID: opened.archiveID, relativePath: "1.png"))
         try FileManager.default.removeItem(at: url)
         let retry = try store.acquire(id: opened.archiveID)
+        XCTAssertTrue(retry.bookmarks.isEmpty)
         XCTAssertNil(retry.readingDirectionOverride)
         retry.release()
         opened.release()
+    }
+
+    func testBookmarksUseOriginalPathsAndSurviveReorderingAndCacheRepair() throws {
+        let input = try preparedInput()
+        let pages = [
+            ArchivePreparedPage(originalRelativePath: "ch/1.png", storedRelativePath: ".prepared/a.jxl"),
+            ArchivePreparedPage(originalRelativePath: "2.jpg", storedRelativePath: ".prepared/z.jxl")
+        ]
+        let first = try publishPrepared(pages, input: input)
+        let id = first.archiveID
+        XCTAssertThrowsError(try store.toggleBookmark(archiveID: id, relativePath: ".prepared/a.jxl"))
+        XCTAssertEqual(try store.toggleBookmark(archiveID: id, relativePath: "ch/1.png"), ["ch/1.png"])
+        try store.setReadingDirection(archiveID: id, reversed: true)
+        try store.saveProgress(archiveID: id, relativePath: "2.jpg", index: 1)
+        first.release()
+        _ = try store.list()
+        store = newStore()
+        let reopened = try store.acquire(id: id)
+        XCTAssertEqual(reopened.bookmarkedPages(in: reopened.imageURLs), [1])
+        let ordered = ImageFileSorter.sort(reopened.imageURLs, criterion: .folder, order: .ascending, metadata: reopened.pageMetadata)
+        XCTAssertEqual(reopened.bookmarkedPages(in: ordered), [2])
+        reopened.release()
+        _ = try store.list()
+        try FileManager.default.removeItem(at: first.imageURLs[0])
+        store = newStore()
+        let repaired = try publishPrepared(pages, input: input)
+        XCTAssertNotEqual(repaired.archiveID, id)
+        XCTAssertEqual(repaired.bookmarks, ["ch/1.png"])
+        XCTAssertEqual(repaired.readingDirectionOverride, true)
+        XCTAssertEqual(repaired.position.relativePath, "2.jpg")
+        XCTAssertTrue(try store.toggleBookmark(archiveID: repaired.archiveID, relativePath: "ch/1.png").isEmpty)
+        repaired.release()
+    }
+
+    func testCatalogDropsDuplicateAndMissingBookmarkPaths() throws {
+        let first = try publish("book")
+        first.release()
+        _ = try store.list()
+        let url = root.appendingPathComponent("support/recent-archives.json")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var records = try XCTUnwrap(json["records"] as? [[String: Any]])
+        records[0]["bookmarks"] = ["1.png", "1.png", "../gone"]
+        json["records"] = records
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        store = newStore()
+        let reopened = try store.acquire(id: first.archiveID)
+        XCTAssertEqual(reopened.bookmarks, ["1.png"])
+        reopened.release()
+        let changed = try publish("changed", sourceIdentity: "source-book")
+        XCTAssertTrue(changed.bookmarks.isEmpty)
+        changed.release()
     }
 
     func testCountLimitProtectsAllLeasesThenEvictsLeastRecentOnRelease() throws {
@@ -166,6 +219,8 @@ final class ArchiveCacheStoreTests: XCTestCase {
         try store.updatePreferences(ArchiveCachePreferences(maximumBytes: bytes + 4096))
         let b = try publish("b", imageBytes: Int(bytes + 8192))
         XCTAssertTrue(b.isTemporary)
+        XCTAssertThrowsError(try store.setReadingDirection(archiveID: b.archiveID, reversed: true))
+        XCTAssertThrowsError(try store.toggleBookmark(archiveID: b.archiveID, relativePath: "1.png"))
         XCTAssertEqual(try store.list().map(\.id), [a.archiveID])
         b.release()
         XCTAssertEqual(try store.list().map(\.id), [a.archiveID])

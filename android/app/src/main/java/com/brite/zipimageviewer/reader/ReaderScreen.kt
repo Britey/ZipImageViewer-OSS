@@ -122,7 +122,8 @@ fun ReaderScreen(
     SideEffect {
         shared?.onState(ReaderSurfaceState(index + 1, ordered.size,
             ordered.indexOfFirst { it.relativePath == pipeline.frame?.page?.relativePath }.takeIf { it >= 0 }?.plus(1),
-            controls, pipeline.failed, pipeline.detailFailed, reportedQuarterTurns, page?.relativePath))
+            controls, pipeline.failed, pipeline.detailFailed, reportedQuarterTurns, page?.relativePath,
+            prefs.sortCriterion, prefs.descending, scrub != null))
         shared?.action = { action, requestedPage, scrubbing ->
             when (action) {
                 "seek" -> requestedPage?.let { number ->

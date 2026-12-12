@@ -188,6 +188,53 @@ class NativeProtocolTest {
         }
     }
 
+    @Test fun bookmarksRejectStaleSelectionsAndReplyWithTheSavedFullPageIndex() {
+        val source = readerFixture()
+        main {
+            coordinator.import(Uri.fromFile(source))
+            coordinator.changes.first { !coordinator.busy }
+            val id = coordinator.readerSessionId!!
+            val order = JSONObject().put("sortCriterion", "filename").put("descending", false)
+            val toggle = JSONObject().put("type", "toggleBookmark").put("readerId", id).put("order", order).put("page", 2)
+            val path = coordinator.readerCoverPage(id, 1)!!.originalPath
+            val canvas = coordinator.attachReaderAdapter(id)
+            val surface = coordinator.readerSurface.copy(page = 2, displayedPage = 2, rotationPagePath = path)
+            canvas.onState(surface)
+            coordinator.progress(path)
+            coordinator.readerAction(id, "openPages", null, false, null)
+            rejects { coordinator.toggleBookmark("closed", 2) }
+            rejects { coordinator.toggleBookmark(id, 1) }
+            canvas.onState(surface.copy(scrubbing = true))
+            rejects { coordinator.toggleBookmark(id, 2) }
+            canvas.onState(surface)
+
+            val save = async(start = CoroutineStart.UNDISPATCHED) { coordinator.protocol.dispatch(toggle.toString(), null) }
+            assertFalse(save.isCompleted)
+            rejects { coordinator.protocol.dispatch(toggle.toString(), null) }
+            val ui = JSONObject(save.await()).getJSONObject("reader").getJSONObject("ui")
+            assertEquals("[2]", ui.getJSONArray("bookmarkedPages").toString())
+            assertEquals(setOf(path), coordinator.archives.value.single().bookmarks)
+
+            val page = surface.count - 1
+            coordinator.updatePreferences(coordinator.preferences.copy(descending = true))
+            rejects { coordinator.toggleBookmark(id, 2) }
+            canvas.onState(surface.copy(descending = true, page = page, displayedPage = page))
+            assertEquals(listOf(page), coordinator.bookmarkedPages())
+            toggle.put("page", page)
+            rejects { coordinator.protocol.dispatch(toggle.toString(), null) }
+            order.put("descending", true)
+            val remove = async(start = CoroutineStart.UNDISPATCHED) {
+                runCatching { coordinator.protocol.dispatch(toggle.toString(), null) }
+            }
+            coordinator.closeReader()
+            coordinator.open(coordinator.archives.value.single())
+            assertTrue(remove.await().exceptionOrNull() is IllegalArgumentException)
+            coordinator.changes.first { !coordinator.busy }
+            assertTrue(coordinator.currentArchive!!.bookmarks.isEmpty())
+            coordinator.closeReader()
+        }
+    }
+
     @Test fun readerCommandsRejectOldSessionsAndOutOfOrderScrubsWithoutClosingTheirLeases() {
         val source = readerFixture()
         main { coordinator.import(Uri.fromFile(source)) }

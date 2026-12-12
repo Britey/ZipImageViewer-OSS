@@ -1,5 +1,5 @@
 import React from 'react';
-import {Modal, Platform, Pressable, TextInput} from 'react-native';
+import {FlatList, Modal, Platform, TextInput} from 'react-native';
 import renderer, {act} from 'react-test-renderer';
 import {ReaderApp} from '../ReaderApp';
 import {PagePosition} from '../PagePosition';
@@ -91,6 +91,63 @@ it('shows effective tap actions while keeping the library direction out of archi
   expect(direction().props.disabled).toBe(true);
   expect(tree.root.findByProps({accessibilityLabel: 'Left tap area 30 percent, previous page. Right tap area 70 percent, next page.'})).toBeDefined();
 });
+it('addresses full native thumbnails from a sparse bookmark list and seeks in the same order', async () => {
+  const s = state();
+  Object.assign(s.reader!.ui!, {tool: 'pages', page: 10, displayedPage: 10, bookmarkedPages: [2, 8]});
+  s.preferences.sortCriterion = 'folder';
+  await mount(s);
+  const order = {sortCriterion: 'folder', descending: false};
+  await press('bookmarkPage');
+  expect(dispatch).toHaveBeenCalledWith({type: 'toggleBookmark', readerId: 'session-42', page: 10, order});
+  await press('filterBookmarks');
+  const list = tree.root.findByType(FlatList);
+  expect(list.props.data).toEqual([1, 7]);
+  expect(list.props.initialScrollIndex).toBeUndefined();
+  const tile = tree.root.findByProps({testID: 'thumbnail_7'});
+  expect(tile.findAll(n => n.props.pageIndex === 7 && n.props.readerId === 'session-42').length).toBeGreaterThan(0);
+  await press('thumbnail_7');
+  expect(dispatch).toHaveBeenCalledWith({type: 'readerAction', readerId: 'session-42', action: 'seek',
+    page: 8, sequence: 51, scrubbing: false, order});
+  expect(dispatch).toHaveBeenLastCalledWith({type: 'readerAction', readerId: 'session-42', action: 'dismissTool'});
+});
+
+it('keeps the grid open when native rejects a stale thumbnail selection', async () => {
+  const s = state();
+  s.reader!.ui!.tool = 'pages';
+  await mount(s);
+  dispatch.mockResolvedValueOnce(false);
+  await press('thumbnail_0');
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({action: 'seek', page: 1,
+    order: {sortCriterion: 'filename', descending: false}}));
+});
+
+it('computes the selected row within bookmarks and safely removes the last one', async () => {
+  const s = state();
+  Object.assign(s.reader!.ui!, {tool: 'pages', page: 10, displayedPage: 10, bookmarkedPages: [10]});
+  await mount(s);
+  const grid = () => tree.root.findByType(FlatList).props;
+  await press('filterBookmarks');
+  expect(grid().initialScrollIndex).toBe(0);
+  await press('bookmarkPage');
+  s.reader!.ui!.bookmarkedPages = [];
+  setState({...s, revision: 2});
+  await act(async () => tree.update(<ReaderApp/>));
+  expect(grid().data).toEqual([]);
+  expect(grid().initialScrollIndex).toBeUndefined();
+  expect(grid().ListEmptyComponent.props.children).toContain('No bookmarks');
+  await press('filterBookmarks');
+  expect(grid().data).toHaveLength(10);
+});
+
+it.each([{temporary: true}, {sorting: true}, {controls: false}, {displayedPage: 1}])('disables unsafe bookmark edits %j', async change => {
+  const s = state();
+  Object.assign(s.reader!.ui!, {tool: 'pages'}, change);
+  await mount(s);
+  expect(tree.root.findAllByType(Action).find(n => n.props.testID === 'bookmarkPage')!.props.disabled).toBe(true);
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
 it('routes temporary-copy acknowledgement to the native session', async () => {
   const s = state(); s.reader!.ui!.temporary = true; s.reader!.ui!.noticePending = true; await mount(s);
   expect(tree.root.findByType(Modal).props.visible).toBe(true);

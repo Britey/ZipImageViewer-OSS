@@ -81,7 +81,7 @@ export function LibraryApp() {
         <View style={[s.victimList, {borderColor: c.line}]}>{preview.victims.map((v, index) => <View key={v.id} style={[s.victim, index > 0 && {borderTopColor: c.line, borderTopWidth: StyleSheet.hairlineWidth}]}>
           <View style={[s.dot, {backgroundColor: c.danger}]}/><Label style={controls.grow}>{v.title}</Label></View>)}</View>
       </View> : <View style={[s.note, {backgroundColor: c.accentSoft}]}><Label>No cached archives need to be removed.</Label></View>}
-      <Label variant="caption" muted>Reading positions are kept when limits remove a cached copy. Open archives stay protected; if they keep storage above the new limits, older copies may be removed after closing. Original source archives stay unchanged.</Label>
+      <Label variant="caption" muted>Cache limits preserve progress, bookmarks and reading direction while the catalog entry remains. Open archives stay protected. Older copies may be removed after closing to meet the new limits. Original files stay unchanged.</Label>
       <Actions><Action title="Apply reviewed limits" kind="primary" disabled={pending} onPress={() => {void dispatch({type: 'applyCachePreview', token: preview.token});}}/>
         <Action title="Cancel" kind="plain" disabled={pending} onPress={closeModal}/></Actions></>;
   } else if (modalType === 'filters') {
@@ -118,7 +118,7 @@ export function LibraryApp() {
       : <><DialogHeader title="Archive not found"/><Label muted>This archive is no longer in the library.</Label><Actions><Action title="Done" kind="primary" onPress={() => setLocal(null)}/></Actions></>;
   } else if (modalType === 'remove' || modalType === 'clear') {
     modal = <><DialogHeader eyebrow="This can’t be undone" tone="danger" title={modalType === 'clear' ? 'Clear cached library?' : 'Remove cached archive?'}/>
-      <Label muted>{modalType === 'clear' ? 'All cached archives and their saved reading progress will be removed.' : `The cached copy of “${selected?.title ?? 'this archive'}” and its saved reading progress will be removed.`}</Label>
+      <Label muted>{modalType === 'clear' ? 'This removes all cached archives, including their reading progress, bookmarks and custom reading directions.' : `This removes the cached copy of “${selected?.title ?? 'this archive'}”, including its reading progress, bookmarks and custom reading direction.`}</Label>
       <Label variant="caption" muted>Your original source archives remain unchanged.</Label>
       <Actions><Action title={modalType === 'clear' ? 'Clear library' : 'Remove cached copy'} kind="danger" disabled={busy || (modalType === 'remove' && !selected)}
         onPress={() => {void mutate(modalType === 'clear' ? 'clearArchives' : 'removeArchive');}}/>
