@@ -1,5 +1,8 @@
 package com.brite.zipimageviewer.reader
 
+import com.brite.zipimageviewer.data.PageRecord
+import com.brite.zipimageviewer.data.PageSort
+import com.brite.zipimageviewer.data.sortedPages
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -20,6 +23,18 @@ class ReaderModelsTest {
     @Test fun nestedImagesSortByFilenameAndUseOriginalPathForDuplicates() {
         val pages = listOf(page("z/page2.png"), page("a/page10.png"), page("a/page2.png"))
         assertEquals(listOf("a/page2.png", "z/page2.png", "a/page10.png"), paths(pages))
+    }
+
+    @Test fun folderOrderGroupsChaptersAndUsesOriginalPathsInBothSorters() {
+        val expected = listOf("cover.jpg", "Ch01/1.jpg", "Ch01/3.jpg", "Ch1/2.jpg", "Ch1/4.jpg",
+                        "Ch2/01.jpg", "Ch2/1.jpg", "Ch2/10.jpg", "Ch2/extra/1.jpg", "Ch10/1.jpg")
+        val records = expected.reversed().mapIndexed { i, path -> PageRecord(path, "$i.jxl") }
+        val pages = records.map { ReaderPage(it.originalPath, File(it.storedPath)) }
+        for (descending in listOf(false, true)) {
+            val order = if (descending) expected.reversed() else expected
+            assertEquals(order, sortedPages(records, PageSort.FOLDER, descending).map { it.originalPath })
+            assertEquals(order, paths(pages, ReaderPreferences(sortCriterion = SortCriterion.FOLDER, descending = descending)))
+        }
     }
 
     @Test fun filenameNumbersCannotOverflowAJavaLong() {

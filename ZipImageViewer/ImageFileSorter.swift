@@ -4,12 +4,23 @@ enum SortCriterion: Int, CaseIterable {
     case filename
     case modifiedDate
     case createdDate
+    case folder
+
+    var wireValue: String {
+        switch self {
+        case .filename: return "filename"
+        case .modifiedDate: return "modified"
+        case .createdDate: return "created"
+        case .folder: return "folder"
+        }
+    }
 
     var title: String {
         switch self {
         case .filename: return "Filename"
         case .modifiedDate: return "Modified"
         case .createdDate: return "Created"
+        case .folder: return "Folder, then filename"
         }
     }
 }
@@ -31,10 +42,10 @@ enum ImageFileSorter {
                      metadata: [URL: ArchivePreparedPage] = [:]) -> [URL] {
         // Read each date once, outside the comparator. The comparison must stay
         // consistent even if filesystem metadata changes while sorting.
-        let entries = urls.map { url -> (url: URL, identity: String, date: Date?) in
+        let entries = urls.map { url -> (url: URL, identity: String, folders: [String], name: String, date: Date?) in
             let date: Date?
             switch criterion {
-            case .filename:
+            case .filename, .folder:
                 date = nil
             case .modifiedDate:
                 if let page = metadata[url] { date = page.modificationDate }
@@ -43,12 +54,25 @@ enum ImageFileSorter {
                 if let page = metadata[url] { date = page.creationDate }
                 else { date = (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate }
             }
-            return (url, metadata[url]?.originalRelativePath ?? url.path, date)
+            let path = metadata[url]?.originalRelativePath ?? url.path
+            let folders = criterion == .folder ? path.split(separator: "/").dropLast().map(String.init) : []
+            return (url, path, folders, (path as NSString).lastPathComponent, date)
         }
 
         return entries.sorted { lhs, rhs in
             var result = ComparisonResult.orderedSame
-            if criterion != .filename {
+            switch criterion {
+            case .filename: break
+            case .folder:
+                for (left, right) in zip(lhs.folders, rhs.folders) {
+                    result = left.compare(right, options: [.caseInsensitive, .numeric])
+                    if result == .orderedSame { result = left.compare(right, options: .literal) }
+                    if result != .orderedSame { break }
+                }
+                if result == .orderedSame && lhs.folders.count != rhs.folders.count {
+                    result = lhs.folders.count < rhs.folders.count ? .orderedAscending : .orderedDescending
+                }
+            case .modifiedDate, .createdDate:
                 switch (lhs.date, rhs.date) {
                 case let (left?, right?):
                     if left < right { result = .orderedAscending }
@@ -59,7 +83,9 @@ enum ImageFileSorter {
                 }
             }
             if result == .orderedSame {
-                result = (lhs.identity as NSString).lastPathComponent.localizedStandardCompare((rhs.identity as NSString).lastPathComponent)
+                result = criterion == .folder
+                    ? lhs.name.compare(rhs.name, options: [.caseInsensitive, .numeric])
+                    : lhs.name.localizedStandardCompare(rhs.name)
             }
             if result == .orderedSame {
                 // Duplicate filenames in different folders need a deterministic tie-break.

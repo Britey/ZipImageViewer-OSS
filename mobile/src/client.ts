@@ -26,7 +26,7 @@ export function decodeSnapshot(payload: string): Snapshot {
   if (!object(s.capabilities) || !boolean(s.capabilities.pickerPreferences) ||
     !object(p) || !['showRotationButtons', 'showSlider', 'showCount', 'centerTap', 'doubleTapZoom', 'reversed', 'animate', 'descending'].every(k => boolean(p[k])) ||
     !number(p.tapRatio) || p.tapRatio < 0 || p.tapRatio > 1 || !number(p.thumbnailSize) || p.thumbnailSize < 0 || p.thumbnailSize > 1 ||
-    !['filename', 'modified', 'created'].includes(String(p.sortCriterion)) || !boolean(s.compressImages) ||
+    !['filename', 'modified', 'created', 'folder'].includes(String(p.sortCriterion)) || !boolean(s.compressImages) ||
     !limits(c) || !object(c) || !['retainedBytes', 'archiveCount', 'pendingDeletionBytes'].every(k => number(c[k]) && Number(c[k]) >= 0) ||
     !Array.isArray(s.archives) || !s.archives.every(a => object(a) && string(a.id) && string(a.title) && number(a.pageCount) &&
       a.pageCount >= 0 && number(a.retainedBytes) && a.retainedBytes >= 0 && boolean(a.available) && number(a.progress) &&

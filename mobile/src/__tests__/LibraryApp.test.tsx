@@ -64,6 +64,14 @@ it('returns settings to the library when a native reader opens externally', asyn
   expect(tree.root.findAllByProps({testID: 'settingsScreen'})).toHaveLength(0);
 });
 
+it('sends folder order without changing the current sort direction', async () => {
+  const state = snapshot(); state.preferences.descending = true;
+  await mount(state);
+  await act(async () => tree.root.findByProps({testID: 'openSettings'}).props.onPress());
+  await act(async () => tree.root.findByProps({accessibilityLabel: 'Sort by: Folder, then filename'}).props.onPress());
+  expect(dispatch).toHaveBeenCalledWith({type: 'updatePreferences', preferences: {...state.preferences, sortCriterion: 'folder'}});
+});
+
 it('keeps the physical left tap width when reading direction is reversed', async () => {
   const state = snapshot(); state.preferences.reversed = true; state.preferences.tapRatio = 0.3;
   await mount(state);

@@ -51,7 +51,8 @@ export function Settings({snapshot: s, dispatch, disabled, showHelp, clearArchiv
     </Section>
     <Section title="Page order">
       <Choices title="Sort by" value={p.sortCriterion} disabled={disabled}
-        options={[{value: 'filename', title: 'Filename'}, {value: 'modified', title: 'Modified'}, {value: 'created', title: 'Created'}]}
+        options={[{value: 'filename', title: 'Filename'}, {value: 'modified', title: 'Modified'}, {value: 'created', title: 'Created'},
+          {value: 'folder', title: 'Folder, then filename'}]}
         onChange={v => update('sortCriterion', v)}/>
       <Choices title="Sort direction" value={p.descending ? 'descending' : 'ascending'} disabled={disabled}
         options={[{value: 'ascending', title: 'Ascending'}, {value: 'descending', title: 'Descending'}]} onChange={v => update('descending', v === 'descending')}/>

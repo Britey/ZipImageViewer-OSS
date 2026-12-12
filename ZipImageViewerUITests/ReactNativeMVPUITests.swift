@@ -287,6 +287,44 @@ final class ReactNativeMVPUITests: XCTestCase {
     }
 
     @MainActor
+    private func chooseSetting(_ label: String, in app: XCUIApplication) {
+        let choice = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
+        XCTAssertTrue(app.buttons["readerSettingsDone"].waitForExistence(timeout: 10))
+        for _ in 0..<4 where !choice.isHittable { app.swipeUp() }
+        XCTAssertTrue(choice.isHittable)
+        choice.tap()
+        expectation(for: NSPredicate(format: "selected == true"), evaluatedWith: choice)
+        waitForExpectations(timeout: 10)
+    }
+
+    @MainActor
+    private func expectPage(_ number: Int, in app: XCUIApplication) {
+        expectation(for: NSPredicate(format: "value == %@", "Current page \(number) of 3"),
+                    evaluatedWith: app.buttons["readerPageButton"])
+        waitForExpectations(timeout: 10)
+    }
+
+    @MainActor
+    func testChapterOrderKeepsTheSamePageAndResumesAfterRestart() throws {
+        let id = UUID().uuidString
+        let app = try launch(fixture: "plain", fileExtension: "zip", id: id)
+        XCTAssertTrue(app.buttons["readerSettings"].waitForExistence(timeout: 30))
+        // The fixture's nested panel sorts before the root panel by filename.
+        expectPage(1, in: app)
+        app.buttons["readerSettings"].tap()
+        chooseSetting("Sort by: Folder, then filename", in: app)
+        app.buttons["readerSettingsDone"].tap()
+        expectPage(2, in: app)
+        app.buttons["readerClose"].tap()
+        XCTAssertTrue(app.staticTexts["67% read"].waitForExistence(timeout: 10))
+        app.terminate()
+        let relaunched = try launch(id: id)
+        XCTAssertTrue(relaunched.buttons["Resume reading"].waitForExistence(timeout: 30))
+        relaunched.buttons["Resume reading"].tap()
+        expectPage(2, in: relaunched)
+    }
+
+    @MainActor
     func testEncryptedZIPRetryAndResume() throws {
         try verifyRetryAndResume("zip")
     }

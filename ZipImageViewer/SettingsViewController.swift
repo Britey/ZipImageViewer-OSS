@@ -158,7 +158,7 @@ final class SettingsViewController: UITableViewController {
             }
         case .order:
             if indexPath.row == 0 {
-                select(title: "Sort by", options: ["Filename", "Modification date", "Creation date"], selected: store.preferences.sortCriterion.rawValue) { [weak self] value in self?.update { $0.sortCriterion = SortCriterion(rawValue: value) ?? .filename } }
+                select(title: "Sort by", options: ["Filename", "Modification date", "Creation date", SortCriterion.folder.title], selected: store.preferences.sortCriterion.rawValue) { [weak self] value in self?.update { $0.sortCriterion = SortCriterion(rawValue: value) ?? .filename } }
             } else {
                 select(title: "Order", options: ["Ascending", "Descending"], selected: store.preferences.sortOrder.rawValue) { [weak self] value in self?.update { $0.sortOrder = SortOrder(rawValue: value) ?? .ascending } }
             }

@@ -760,7 +760,7 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
             "preferences": ["showRotationButtons": prefs.showRotationButtons, "showSlider": prefs.showPageSlider, "showCount": prefs.showPageCount,
                 "doubleTapZoom": prefs.enableDoubleTapZoom, "centerTap": prefs.centerTapTogglesControls, "reversed": prefs.readingDirectionReversed,
                 "animate": prefs.enablePageTurnAnimation, "tapRatio": prefs.previousPageTapWidthRatio,
-                "sortCriterion": prefs.sortCriterion == .filename ? "filename" : prefs.sortCriterion == .modifiedDate ? "modified" : "created",
+                "sortCriterion": prefs.sortCriterion.wireValue,
                 "descending": prefs.sortOrder == .descending, "thumbnailSize": prefs.thumbnailSize],
             "compressImages": limits.compressExtractedImages,
             "cache": ["maximumBytes": limits.maximumBytes, "maximumArchiveCount": limits.maximumArchiveCount as Any? ?? NSNull(),
@@ -797,14 +797,14 @@ final class NativeAppService: NSObject, UIDocumentPickerDelegate {
               let animate = raw["animate"] as? Bool, let ratio = raw["tapRatio"] as? Double,
               let sort = raw["sortCriterion"] as? String, let descending = raw["descending"] as? Bool,
               let size = raw["thumbnailSize"] as? Double,
-              ["filename", "modified", "created"].contains(sort), ratio.isFinite, size.isFinite,
+              let criterion = SortCriterion.allCases.first(where: { $0.wireValue == sort }), ratio.isFinite, size.isFinite,
               (0.1...0.9).contains(ratio), (0...1).contains(size) else { throw ServiceError.invalidCommand }
         prefs.showPageSlider = slider; prefs.showPageCount = count; prefs.centerTapTogglesControls = center
         prefs.showRotationButtons = (raw["showRotationButtons"] as? Bool) ?? false
         prefs.enableDoubleTapZoom = doubleTap
         prefs.readingDirectionReversed = reversed; prefs.enablePageTurnAnimation = animate
         prefs.previousPageTapWidthRatio = ratio; prefs.thumbnailSize = size
-        prefs.sortCriterion = sort == "filename" ? .filename : sort == "modified" ? .modifiedDate : .createdDate
+        prefs.sortCriterion = criterion
         prefs.sortOrder = descending ? .descending : .ascending
         return prefs
     }

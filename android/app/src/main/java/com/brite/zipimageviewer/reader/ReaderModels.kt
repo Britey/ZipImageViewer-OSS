@@ -1,9 +1,13 @@
 package com.brite.zipimageviewer.reader
 
+import com.brite.zipimageviewer.data.sortedByFolder
 import java.io.File
 import java.text.Collator
 
-enum class SortCriterion(val label: String) { FILENAME("Filename"), MODIFIED("Modified date"), CREATED("Created date") }
+enum class SortCriterion(val label: String, val wireValue: String) {
+    FILENAME("Filename", "filename"), MODIFIED("Modified date", "modified"), CREATED("Created date", "created"),
+    FOLDER("Folder, then filename", "folder"),
+}
 
 data class ReaderPreferences(
     val showSlider: Boolean = true,
@@ -36,6 +40,9 @@ data class ReaderPage(
 
 /** Dates come from archive metadata, not the cache file creation time. */
 fun sortedReaderPages(pages: List<ReaderPage>, preferences: ReaderPreferences): List<ReaderPage> {
+    if (preferences.sortCriterion == SortCriterion.FOLDER) {
+        return sortedByFolder(pages, preferences.descending) { it.relativePath }
+    }
     val collator = Collator.getInstance().apply { strength = Collator.SECONDARY }
     val tokens = Regex("[0-9]+|[^0-9]+")
     fun natural(a: String, b: String): Int {

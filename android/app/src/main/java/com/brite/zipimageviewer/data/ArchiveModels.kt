@@ -60,12 +60,31 @@ class PasswordRequiredException(
 
 class ImportFailure(message: String, cause: Throwable? = null) : IOException(message, cause)
 
-enum class PageSort { NAME, MODIFIED, CREATED }
+enum class PageSort { NAME, MODIFIED, CREATED, FOLDER }
+
+/** Compare directories before the basename so a chapter stays together when page numbers restart. */
+internal fun <T> sortedByFolder(pages: List<T>, descending: Boolean, path: (T) -> String): List<T> {
+    val entries = pages.map { it to path(it).split('/') }
+    val order = Comparator<Pair<T, List<String>>> { a, b ->
+        val left = a.second
+        val right = b.second
+        for (i in 0 until minOf(left.lastIndex, right.lastIndex)) {
+            val folder = NaturalOrder.compare(left[i], right[i]).takeIf { it != 0 }
+                ?: left[i].compareTo(right[i])
+            if (folder != 0) return@Comparator folder
+        }
+        left.size.compareTo(right.size).takeIf { it != 0 }
+            ?: NaturalOrder.compare(left.last(), right.last()).takeIf { it != 0 }
+            ?: path(a.first).compareTo(path(b.first))
+    }
+    return entries.sortedWith(if (descending) order.reversed() else order).map { it.first }
+}
 
 fun sortedPages(pages: List<PageRecord>, sort: PageSort = PageSort.NAME, descending: Boolean = false): List<PageRecord> {
+    if (sort == PageSort.FOLDER) return sortedByFolder(pages, descending) { it.originalPath }
     val comparator = Comparator<PageRecord> { a, b ->
-        val dateA = when (sort) { PageSort.NAME -> null; PageSort.MODIFIED -> a.modifiedAt; PageSort.CREATED -> a.createdAt }
-        val dateB = when (sort) { PageSort.NAME -> null; PageSort.MODIFIED -> b.modifiedAt; PageSort.CREATED -> b.createdAt }
+        val dateA = when (sort) { PageSort.NAME, PageSort.FOLDER -> null; PageSort.MODIFIED -> a.modifiedAt; PageSort.CREATED -> a.createdAt }
+        val dateB = when (sort) { PageSort.NAME, PageSort.FOLDER -> null; PageSort.MODIFIED -> b.modifiedAt; PageSort.CREATED -> b.createdAt }
         val dates = when {
             dateA == dateB -> 0
             dateA == null -> 1

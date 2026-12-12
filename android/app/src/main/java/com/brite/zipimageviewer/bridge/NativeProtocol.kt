@@ -60,7 +60,7 @@ class NativeProtocol(private val model: AppCoordinator, private val application:
             put("preferences", JSONObject().apply {
                 put("showRotationButtons", p.showRotationButtons); put("showSlider", p.showSlider); put("showCount", p.showCount); put("centerTap", p.centerTap); put("doubleTapZoom", p.doubleTapZoom)
                 put("reversed", p.reversed); put("animate", p.animate); put("tapRatio", p.tapRatio.toDouble())
-                put("sortCriterion", p.sortCriterion.name.lowercase()); put("descending", p.descending)
+                put("sortCriterion", p.sortCriterion.wireValue); put("descending", p.descending)
                 put("thumbnailSize", p.thumbnailSize.toDouble())
             })
             put("compressImages", model.compressImages)
@@ -128,9 +128,11 @@ class NativeProtocol(private val model: AppCoordinator, private val application:
                 val p = command.getJSONObject("preferences")
                 val ratio = p.getDouble("tapRatio"); val thumbnail = p.getDouble("thumbnailSize")
                 require(ratio.isFinite() && ratio in .1.. .9 && thumbnail.isFinite() && thumbnail in 0.0..1.0) { "Invalid reader preference." }
+                val criterion = SortCriterion.entries.firstOrNull { it.wireValue == p.getString("sortCriterion") }
+                    ?: throw IllegalArgumentException("Invalid page order.")
                 model.updatePreferences(ReaderPreferences(p.getBoolean("showSlider"), p.getBoolean("showCount"),
                     p.getBoolean("centerTap"), p.getBoolean("reversed"), p.getBoolean("animate"), ratio.toFloat(),
-                    SortCriterion.valueOf(p.getString("sortCriterion").uppercase()), p.getBoolean("descending"), thumbnail.toFloat(), p.getBoolean("doubleTapZoom"), p.optBoolean("showRotationButtons", false)))
+                    criterion, p.getBoolean("descending"), thumbnail.toFloat(), p.getBoolean("doubleTapZoom"), p.optBoolean("showRotationButtons", false)))
             }
             "setCompression" -> { idle(); model.setImageCompression(command.getBoolean("enabled")) }
             "removeArchive" -> { idle(); model.remove(archive()) }
